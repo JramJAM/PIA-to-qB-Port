@@ -2,17 +2,21 @@
 
 ## Overview
 
-This Windows batch file is intended to copy the port forwarded by Private Internet Access (PIA) into qBittorrent's listening port setting.
+PIA to qB Port is a Windows batch file that asks Private Internet Access (PIA) for its forwarded port and sends that number to qBittorrent as its listening port. Run it again whenever PIA assigns a different port.
 
-**Avoid running this initial copy against a live setup.** The port check has an unmatched closing parenthesis and never checks whether the numeric test passed. The script inserts the returned text directly into commands. It may fail or interpret unexpected output as a command.
+**Check the port before running the script.** It uses PIA's output directly in commands without enforcing a numeric check. Unexpected text could be interpreted as a command. Use only a trusted PIA installation. If the port is missing or unclear, wait or set it manually.
 
 ## Getting Started
 
-Open [PIA to qB Port.bat](src/PIA%20to%20qB%20Port.bat) in a text editor to review it. Double-clicking the file runs it.
+1. [Download and extract the Windows ZIP](#installation).
+2. Connect PIA with port forwarding enabled. Wait until PIA displays a port number.
+3. Start qBittorrent and check that its Web UI is enabled at `http://127.0.0.1:8080`. Keep your existing authentication protections in place.
 
 ## How to Use
 
-The intended workflow is to connect PIA with port forwarding enabled, start qBittorrent, then run the batch file once. It asks PIA for the forwarded port and sends a request to the local qBittorrent Web UI. It does not monitor later port changes or read the setting back to verify success.
+1. Double-click `PIA to qB Port.bat` in the extracted folder.
+2. Check the listening port in qBittorrent's connection settings against the forwarded port shown by PIA. The script does not read the setting back.
+3. Repeat these steps if the port changes. The script exits after each run.
 
 ## System Requirements
 
@@ -22,11 +26,15 @@ The intended workflow is to connect PIA with port forwarding enabled, start qBit
 
 ## Installation
 
-Choose **Code** and **Download ZIP** on GitHub. Extract the archive and look in the `src` folder. No build is needed.
+1. Open the [latest GitHub release](https://github.com/JramJAM/PIA-to-qB-Port/releases/latest).
+2. Under **Assets**, download the **PIA to qB Port** ZIP for Windows. Skip the source code archives.
+3. Choose **Extract All** in Windows. Keep `PIA to qB Port.bat` beside the `app` folder. The folder contains this manual and the license.
 
 ## Troubleshooting
 
 - If PIA reports no port, check the forwarded port in PIA before changing qBittorrent.
+- If the script cannot find `piactl.exe`, check the installation path under System Requirements.
+- If the window closes too quickly, open Command Prompt in the extracted folder and enter `"PIA to qB Port.bat"` to keep the messages visible.
 - The script sends no login credentials. If the Web UI requires authentication, keep your protections enabled and enter the forwarded port manually in qBittorrent's connection settings.
 
 ## License
