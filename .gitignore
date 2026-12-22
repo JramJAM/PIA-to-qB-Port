@@ -1,0 +1,6 @@
+.env*
+*.log
+*.bak
+*.local.*
+build/
+dist/
