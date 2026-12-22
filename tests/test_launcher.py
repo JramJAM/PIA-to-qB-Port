@@ -1,4 +1,5 @@
 """Offline Windows regression tests. Run with python -B tests/test_launcher.py."""
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -15,9 +16,18 @@ from urllib.parse import parse_qs
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "PIA to qB Port.bat"
 PIA = r"""
 using System;
+using System.IO;
 public class FakePIA {
     public static int Main(string[] args) {
         if (args.Length != 2 || args[0] != "get" || args[1] != "portforward") return 2;
+        if (File.Exists("ports.txt")) {
+            string[] ports = File.ReadAllLines("ports.txt");
+            int index = File.Exists("queries.txt") ? File.ReadAllLines("queries.txt").Length : 0;
+            File.AppendAllText("queries.txt", System.Diagnostics.Process.GetCurrentProcess().Id + "\n");
+            if (ports[0] == "stall") System.Threading.Thread.Sleep(30000);
+            Console.WriteLine(ports[Math.Min(index, ports.Length - 1)]);
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("STALL") == "yes") System.Threading.Thread.Sleep(30000);
         Console.Write(Environment.GetEnvironmentVariable("OUTPUT"));
         return int.Parse(Environment.GetEnvironmentVariable("STATUS"));
@@ -74,7 +84,7 @@ class Launcher(unittest.TestCase):
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.addClassCleanup(cls.server.shutdown)
 
-    def launch(self, replies=(), output="48123\r\n", success=False, login=False, **extra):
+    def prepare(self, replies, output, login, **extra):
         self.server.calls = []
         self.server.replies = list(replies)
         env = dict(SystemRoot=str(self.system), WINDIR=str(self.system),
@@ -91,12 +101,17 @@ class Launcher(unittest.TestCase):
             launcher = self.root / "prompt fixture.bat"
             prompt = """
 function Read-Host($prompt, [switch]$AsSecureString) {
+    Write-Host 'Prompt requested'
     if ($AsSecureString) { return ConvertTo-SecureString 'fixture&=+' -AsPlainText -Force }
     return 'sample user'
 }
 """
             launcher.write_text(self.script.read_text().replace(
                 "\n# PowerShell entry\n", "\n# PowerShell entry\n" + prompt), encoding="ascii")
+        return env, launcher
+
+    def launch(self, replies=(), output="48123\r\n", success=False, login=False, **extra):
+        env, launcher = self.prepare(replies, output, login, PIA_QB_ONCE="1", **extra)
         proc = subprocess.run([env["COMSPEC"], "/d", "/c", launcher.name], cwd=self.root,
                               env=env, input=b"\r\n", capture_output=True, timeout=22)
         result = (proc.stdout + proc.stderr).decode("ascii", errors="replace")
@@ -106,6 +121,83 @@ function Read-Host($prompt, [switch]$AsSecureString) {
         self.assertNotIn("QBT_SID", result)
         self.assertFalse((self.root / "unexpected.txt").exists())
         return result
+
+    def monitor(self, ports, replies, ready, key=b"c", login=False, shorten=True):
+        env, launcher = self.prepare(replies, "", login)
+        inputs = self.root / "ports.txt"
+        queries = self.root / "queries.txt"
+        inputs.write_text("\n".join(ports), encoding="ascii")
+        self.addCleanup(inputs.unlink, missing_ok=True)
+        self.addCleanup(queries.unlink, missing_ok=True)
+        if shorten:
+            source = launcher.read_text()
+            self.assertEqual(source.count("[TimeSpan]::FromMinutes(10)"), 1)
+            launcher = self.root / "fast.bat"
+            launcher.write_text(source.replace("[TimeSpan]::FromMinutes(10)",
+                                               "[TimeSpan]::FromSeconds(2)"), encoding="ascii")
+        caller = self.root / "caller.bat"
+        caller.write_text(f'@echo off\ncall "{launcher.name}"\n'
+                          'echo Caller resumed %errorlevel%\n', encoding="ascii")
+        with subprocess.Popen([env["COMSPEC"], "/d", "/c", caller.name], cwd=self.root,
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT) as proc:
+            deadline = time.monotonic() + 16
+            try:
+                while proc.poll() is None and not ready(queries) and time.monotonic() < deadline:
+                    time.sleep(.05)
+                self.assertTrue(ready(queries), self.server.calls)
+                time.sleep(.3)
+                proc.stdin.write(key)
+                proc.stdin.flush()
+                proc.wait(timeout=3)  # No newline or EOF to unblock a line reader.
+            finally:
+                if proc.poll() is None:
+                    proc.stdin.close()
+                    proc.wait(timeout=12)
+            text = proc.stdout.read().decode("ascii", errors="replace")
+        self.assertIn("Press C to stop and close", text)
+        self.assertIn("Monitoring stopped.", text)
+        self.assertIn("Caller resumed 0", text)
+        self.assertNotIn("fixture&=+", text)
+        pids = queries.read_text().splitlines()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        for pid in pids:
+            handle = kernel.OpenProcess(0x100000, False, int(pid))
+            if handle:
+                try:
+                    self.assertEqual(kernel.WaitForSingleObject(ctypes.c_void_p(handle), 0), 0)
+                finally:
+                    kernel.CloseHandle(ctypes.c_void_p(handle))
+        return text
+
+    def test_monitor_recovery(self):
+        replies = [(200, GOOD), (503, ""), (200, GOOD), (200, ""), (200, OLD)]
+        result = self.monitor(["48123", "Inactive", "12345", "12345"], replies,
+                              lambda _: len(self.server.calls) >= 5)
+        self.assertIn("PIA must return", result)
+        self.assertIn("503", result)
+        self.assertIn("Verified qBittorrent listening port: 12345", result)
+        time.sleep(2.2)  # Wait past the next scheduled check after stopping.
+        self.assertEqual(len((self.root / "queries.txt").read_text().splitlines()), 4)
+        self.assertEqual([c[1] for c in self.server.calls], [GET, GET, GET, SET, GET])
+        self.assertEqual(json.loads(self.server.calls[3][2]["json"][0]), {"listen_port": 12345})
+
+    def test_monitor_login(self):
+        replies = [(200, "Ok."), (200, GOOD), (403, ""), (200, "Ok."), (200, GOOD)]
+        result = self.monitor(["48123"], replies, lambda _: len(self.server.calls) >= 5,
+                              key=b"C", login=True)
+        self.assertEqual(result.count("Prompt requested"), 2)
+        self.assertEqual([c[1] for c in self.server.calls], [LOGIN, GET, GET, LOGIN, GET])
+
+    def test_stop_during_pia(self):
+        self.monitor(["stall"], [], lambda p: p.exists() and p.stat().st_size, shorten=False)
+        self.assertFalse(self.server.calls)
+
+    def test_stop_during_http(self):
+        self.monitor(["48123"], [(200, "stall")], lambda _: self.server.calls, key=b"C",
+                     shorten=False)
+        self.assertEqual(len(self.server.calls), 1)
 
     def test_update_and_repeat(self):
         replies = [(200, OLD), (200, ""), (200, GOOD)]
