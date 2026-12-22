@@ -28,3 +28,7 @@ Choose **Code** and **Download ZIP** on GitHub. Extract the archive and look in 
 
 - If PIA reports no port, check the forwarded port in PIA before changing qBittorrent.
 - The script sends no login credentials. If the Web UI requires authentication, keep your protections enabled and enter the forwarded port manually in qBittorrent's connection settings.
+
+## License
+
+PIA to qB Port is source-available under the [MIT License with Commons Clause v1.0](LICENSE).
