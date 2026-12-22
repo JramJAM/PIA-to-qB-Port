@@ -178,6 +178,10 @@ function Read-Host($prompt, [switch]$AsSecureString) {
         self.assertIn("PIA must return", result)
         self.assertIn("503", result)
         self.assertIn("Verified qBittorrent listening port: 12345", result)
+        # Redirected output keeps the entire history without console refreshes.
+        self.assertEqual(result.count("Monitoring every 10 minutes."), 1)
+        self.assertEqual(result.count("Next check at"), 4)
+        self.assertNotIn("\x1b", result)
         time.sleep(2.2)  # Wait past the next scheduled check after stopping.
         self.assertEqual(len((self.root / "queries.txt").read_text().splitlines()), 4)
         self.assertEqual([c[1] for c in self.server.calls], [GET, GET, GET, SET, GET])

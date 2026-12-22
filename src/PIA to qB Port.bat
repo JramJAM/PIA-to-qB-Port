@@ -215,11 +215,19 @@ try {
     if ($login) { $credential = Read-WebUICredential }
     if (!$once) {
         if ([Console]::IsInputRedirected) { $control.Input = [Console]::OpenStandardInput() }
-        Write-Host 'Monitoring every 10 minutes. Press C to stop and close.'
+        $banner = 'Monitoring every 10 minutes. Press C to stop and close.'
+        Write-Host $banner
     }
 
+    $firstCheck = $true
     do {
         Check-Stop
+        if (!$firstCheck -and ![Console]::IsOutputRedirected) {
+            # Keep the last result visible until the next check actually starts.
+            try { [Console]::Clear() } catch [IO.IOException] { }  # Some hosts cannot clear.
+            Write-Host $banner
+        }
+        $firstCheck = $false
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Write-Host (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
         try {
