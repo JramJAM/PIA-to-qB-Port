@@ -2,6 +2,8 @@
 
 The development copy is `src/PIA to qB Port.bat`. It runs directly on Windows with Windows PowerShell 5.1. Keep `src/Settings.bat` beside it for a shortcut to the built-in settings window. No build is needed. The published manual describes the released copy.
 
+In the Windows ZIP, place the main batch file at the top of the `PIA to qB Port` folder. Put the shortcut in `app/Settings.bat` and change its target from `%~dp0PIA to qB Port.bat` to `%~dp0..\PIA to qB Port.bat`. Keep `README.md`, `LICENSE` and `docs/screenshots/` under `app/` so the relative links work offline.
+
 ## Connection settings
 
 Double-click **Settings.bat** to configure the connection without starting a check. You can also press **S** in the monitor. The window opens when the current check finishes. Saving from the monitor starts a new check immediately. Changes saved from the shortcut take effect on the next check. **Cancel** or **Esc** leaves the file unchanged.
