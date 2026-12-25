@@ -473,7 +473,7 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
     <StackPanel Margin="24,22,24,24">
       <DockPanel Margin="0,0,0,18">
-        <Border x:Name="Badge" Background="{DynamicResource Accent}" Width="40" Height="40" CornerRadius="10" Margin="0,0,13,0">
+        <Border Background="{DynamicResource Accent}" Width="40" Height="40" CornerRadius="10" Margin="0,0,13,0">
           <Path Stroke="{DynamicResource OnAccent}" StrokeThickness="1.7" StrokeStartLineCap="Round"
                 StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"
                 Data="M 1,5 H 5 M 11,5 H 21 M 1,16 H 12 M 18,16 H 21 M 5,5 A 3,3 0 1 1 11,5 A 3,3 0 1 1 5,5 M 12,16 A 3,3 0 1 1 18,16 A 3,3 0 1 1 12,16"/>
@@ -533,23 +533,19 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
     $passwordBox = $window.FindName('Password')
     $notice = $window.FindName('Notice')
     $state = @{ Saved = $false; Press = $null; License = $null }
-    $badge = $window.FindName('Badge')
-    function Test-BadgeClick($e) {
+    function Test-CornerClick($e) {
         if ($e.StylusDevice -or [Windows.Input.Keyboard]::Modifiers -ne [Windows.Input.ModifierKeys]::Shift -or
             $e.RightButton -ne 'Released' -or $e.MiddleButton -ne 'Released' -or
             $e.XButton1 -ne 'Released' -or $e.XButton2 -ne 'Released') { return $false }
-        # WPF positions are logical pixels relative to the live, scrolled icon.
-        $p = $e.GetPosition($badge)
-        $x = $p.X - $badge.ActualWidth / 2
-        $y = $p.Y - $badge.ActualHeight
-        if ($x -lt -4 -or $x -ge 4 -or $y -lt 4 -or $y -ge 12) { return $false }
-        if (!$state.Press) { return $true }
+        # The window's client origin stays fixed when the form scrolls.
         $p = $e.GetPosition($window)
+        if ($p.X -lt 0 -or $p.X -ge 8 -or $p.Y -lt 0 -or $p.Y -ge 8) { return $false }
+        if (!$state.Press) { return $true }
         return $window.IsMouseCaptured -and
             [Math]::Abs($p.X - $state.Press.X) -lt [Windows.SystemParameters]::MinimumHorizontalDragDistance -and
             [Math]::Abs($p.Y - $state.Press.Y) -lt [Windows.SystemParameters]::MinimumVerticalDragDistance
     }
-    function Reset-BadgeClick {
+    function Reset-CornerClick {
         if ($state.Press) {
             $state.Press = $null
             if ($window.IsMouseCaptured) { $window.ReleaseMouseCapture() }
@@ -557,9 +553,9 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
     }
     $window.Add_PreviewMouseDown({
         param($sender, $e)
-        if ($state.Press) { Reset-BadgeClick; return }
+        if ($state.Press) { Reset-CornerClick; return }
         if ($state.License -or $e.ChangedButton -ne 'Left' -or [Windows.Input.Mouse]::Captured -or
-            !(Test-BadgeClick $e)) { return }
+            !(Test-CornerClick $e)) { return }
         if ($window.CaptureMouse()) {
             $state.Press = $e.GetPosition($window)
             $e.Handled = $true
@@ -567,27 +563,33 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
     })
     $window.Add_PreviewMouseMove({
         param($sender, $e)
-        if ($state.Press -and ($e.LeftButton -ne 'Pressed' -or !(Test-BadgeClick $e))) { Reset-BadgeClick }
+        # A last move can already report Released before PreviewMouseUp arrives.
+        if ($state.Press -and !(Test-CornerClick $e)) { Reset-CornerClick }
     })
     $window.Add_PreviewMouseUp({
         param($sender, $e)
         if (!$state.Press) { return }
-        $open = $e.ChangedButton -eq 'Left' -and (Test-BadgeClick $e)
-        Reset-BadgeClick
+        $open = $e.ChangedButton -eq 'Left' -and (Test-CornerClick $e)
+        Reset-CornerClick
         if ($open) {
             $e.Handled = $true
             Show-LicenseWindow $window
         }
     })
-    $cancelClick = { if ($state.Press) { Reset-BadgeClick } }
-    $window.Add_PreviewKeyDown($cancelClick)
+    $cancelClick = { if ($state.Press) { Reset-CornerClick } }
+    $window.Add_PreviewKeyDown({
+        param($sender, $e)
+        if (!$state.Press) { return }
+        if ($e.Key -in 'LeftShift','RightShift' -and
+            [Windows.Input.Keyboard]::Modifiers -eq [Windows.Input.ModifierKeys]::Shift) { return }
+        Reset-CornerClick
+    })
     $window.Add_PreviewKeyUp($cancelClick)
     $window.Add_PreviewMouseWheel($cancelClick)
     $window.Add_MouseLeave($cancelClick)
     $window.Add_LostMouseCapture($cancelClick)
     $window.Add_LostKeyboardFocus($cancelClick)
     $window.Add_Deactivated($cancelClick)
-    $window.Content.Add_ScrollChanged($cancelClick)
     function Set-Notice([string]$message) {
         $notice.Text = $message
         $notice.Visibility = if ($message) { 'Visible' } else { 'Collapsed' }

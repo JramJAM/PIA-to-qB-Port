@@ -340,7 +340,7 @@ if ($restored.Credential -or $restored.Base.AbsoluteUri -ne 'http://127.0.0.1:80
         # Raise routed events on the real WPF window. Substitute only physical input,
         # capture and the nested modal call so the fixture never takes desktop focus.
         self.settings_fixture(r"""
-$sample = @{ Modifiers = 'Shift'; Captured = $false; Opens = 0; X = 20; Y = 48 }
+$sample = @{ Modifiers = 'Shift'; Captured = $false; Opens = 0; X = 4; Y = 4 }
 function Send-Pointer($kind, $button = 'Left') {
     $device = [Windows.Input.Mouse]::PrimaryDevice
     $argsForMouse = if ($kind -eq 'PreviewMouseMoveEvent') {
@@ -354,20 +354,6 @@ function Send-Pointer($kind, $button = 'Left') {
 }
 function Exercise-Input {
     $handle = [Windows.Interop.WindowInteropHelper]::new($window).EnsureHandle()
-    $view = $window.Content
-    foreach ($width in 400, 520, 940) {
-        foreach ($scale in 1, 1.5, 2) {
-            $window.FindName('Heading').FontSize = 24 * $scale
-            $view.Measure([Windows.Size]::new($width,600))
-            $view.Arrange([Windows.Rect]::new(0,0,$width,600))
-            $view.UpdateLayout()
-            $card = $view.Content.Children[1]
-            $top = $card.TranslatePoint([Windows.Point]::new(0,0), $badge).Y
-            if ($badge.ActualWidth -ne 40 -or $badge.ActualHeight -ne 40 -or $top -lt 52) {
-                throw 'The pointer target does not fit below the icon'
-            }
-        }
-    }
     foreach ($modifier in 'None','Control','Shift, Control','Shift, Alt','Shift, Windows') {
         $sample.Modifiers = $modifier
         if (Send-Pointer PreviewMouseDownEvent) { throw 'Unexpected modifier accepted' }
@@ -376,21 +362,21 @@ function Exercise-Input {
     foreach ($button in 'Right','Middle','XButton1','XButton2') {
         if (Send-Pointer PreviewMouseDownEvent $button) { throw 'Wrong button captured' }
     }
-    foreach ($point in @(@(15.99,48),@(24,48),@(20,43.99),@(20,52))) {
+    foreach ($point in @(@(-0.01,4),@(8,4),@(4,-0.01),@(4,8))) {
         $sample.X, $sample.Y = $point
         if (Send-Pointer PreviewMouseDownEvent) { throw 'Outside press captured' }
     }
     foreach ($case in 'leave','drag','modifier','keyDown','keyUp','capture','focus','outside','other') {
-        $sample.X = 16
-        $sample.Y = 44
+        $sample.X = 0
+        $sample.Y = 0
         if (!(Send-Pointer PreviewMouseDownEvent)) { throw "Missing press: $case" }
         switch ($case) {
-            leave { $sample.X = 15; [void](Send-Pointer PreviewMouseMoveEvent); $sample.X = 16 }
-            drag { $sample.X = 23; [void](Send-Pointer PreviewMouseMoveEvent); $sample.X = 16 }
+            leave { $sample.X = -1; [void](Send-Pointer PreviewMouseMoveEvent); $sample.X = 0 }
+            drag { $sample.X = 7; [void](Send-Pointer PreviewMouseMoveEvent); $sample.X = 0 }
             modifier { $sample.Modifiers = 'None' }
             { $_ -in 'keyDown','keyUp' } {
                 $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,
-                    [Windows.Interop.HwndSource]::FromHwnd($handle), 1, 'LeftShift')
+                    [Windows.Interop.HwndSource]::FromHwnd($handle), 1, 'LeftCtrl')
                 $key.RoutedEvent = if ($case -eq 'keyDown') { [Windows.UIElement]::PreviewKeyDownEvent }
                                    else { [Windows.UIElement]::PreviewKeyUpEvent }
                 $window.RaiseEvent($key)
@@ -408,7 +394,7 @@ function Exercise-Input {
                 $lost.RoutedEvent = [Windows.UIElement]::LostKeyboardFocusEvent
                 $window.RaiseEvent($lost)
             }
-            outside { $sample.Y = 52 }
+            outside { $sample.Y = 8 }
             other { [void](Send-Pointer PreviewMouseDownEvent Right) }
         }
         if ((Send-Pointer PreviewMouseUpEvent) -or $sample.Opens -or $sample.Captured -or $state.Press) {
@@ -416,8 +402,8 @@ function Exercise-Input {
         }
         $sample.Modifiers = 'Shift'
     }
-    $sample.X = 20
-    $sample.Y = 48
+    $sample.X = 4
+    $sample.Y = 4
     if (!(Send-Pointer PreviewMouseDownEvent) -or !(Send-Pointer PreviewMouseUpEvent) -or
         (Send-Pointer PreviewMouseUpEvent) -or $sample.Opens -ne 1 -or $sample.Captured) {
         throw 'Expected a single activation'
@@ -431,9 +417,7 @@ Show-WebUISettings
             ("$window.CaptureMouse()", "($sample.Captured = $true)"),
             ("$window.IsMouseCaptured", "$sample.Captured"),
             ("$window.ReleaseMouseCapture()", "$sample.Captured = $false"),
-            ("$e.GetPosition($badge)", "[Windows.Point]::new($sample.X,$sample.Y)"),
             ("$e.GetPosition($window)", "[Windows.Point]::new($sample.X,$sample.Y)"),
-            ("$e.LeftButton", "'Pressed'"),
             ("[Windows.SystemParameters]::MinimumHorizontalDragDistance", "4"),
             *[(f"$e.{button}", "'Released'") for button in ("RightButton", "MiddleButton", "XButton1", "XButton2")],
             ("Show-LicenseWindow $window", "$sample.Opens++"),
