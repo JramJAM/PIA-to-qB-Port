@@ -338,6 +338,48 @@ function Update-WindowTheme($window) {
     }
 }
 
+function Show-LicenseWindow($owner) {
+    $folder = [IO.Path]::GetDirectoryName($env:PIA_QB_SELF)
+    $path = [IO.Path]::Combine($folder, 'app', 'LICENSE')
+    if (![IO.File]::Exists($path) -and [IO.Path]::GetFileName($folder) -eq 'src') {
+        $path = [IO.Path]::Combine($folder, '..', 'LICENSE')
+    }
+    try { $license = [IO.File]::ReadAllText($path) }
+    catch {
+        Set-Notice 'Could not read LICENSE. Restore the file from the original download.'
+        return
+    }
+    $dialog = [Windows.Markup.XamlReader]::Parse(@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PIA to qB Port license" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Width="646" Height="520" MinWidth="380" MinHeight="300" ResizeMode="CanResizeWithGrip"
+        FontFamily="Segoe UI" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
+        Background="{DynamicResource Canvas}" Foreground="{DynamicResource Text}">
+  <DockPanel Margin="24,22,24,24">
+    <TextBlock x:Name="Heading" DockPanel.Dock="Top" Text="License" FontWeight="SemiBold" Margin="0,0,0,16"/>
+    <Button x:Name="CloseButton" DockPanel.Dock="Bottom" Content="Close" IsCancel="True"
+            HorizontalAlignment="Right" MinWidth="94" Margin="0,16,0,0"
+            Background="{DynamicResource Accent}" BorderBrush="{DynamicResource Accent}"
+            Foreground="{DynamicResource OnAccent}"/>
+    <TextBox x:Name="LicenseText" AutomationProperties.Name="License text" IsReadOnly="True"
+             TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+             Padding="14,12" Background="{DynamicResource Panel}" Foreground="{DynamicResource Text}"
+             BorderBrush="{DynamicResource Edge}"/>
+  </DockPanel>
+</Window>
+'@)
+    $dialog.Owner = $owner
+    $dialog.Resources[[Windows.Controls.Button]] = $owner.Resources[[Windows.Controls.Button]]
+    $box = $dialog.FindName('LicenseText')
+    $box.Text = $license
+    $dialog.Add_SourceInitialized({ Update-WindowTheme $dialog })
+    $dialog.Add_ContentRendered({ $box.ScrollToHome(); [void]$box.Focus() })
+    $state.License = $dialog
+    try { [void]$dialog.ShowDialog() }
+    finally { $state.License = $null }
+}
+
 function Show-WebUISettings {
     Add-Type -AssemblyName PresentationFramework
     if (!('WindowChrome' -as [type])) {
@@ -431,7 +473,7 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
     <StackPanel Margin="24,22,24,24">
       <DockPanel Margin="0,0,0,18">
-        <Border Background="{DynamicResource Accent}" Width="40" Height="40" CornerRadius="10" Margin="0,0,13,0">
+        <Border x:Name="Badge" Background="{DynamicResource Accent}" Width="40" Height="40" CornerRadius="10" Margin="0,0,13,0">
           <Path Stroke="{DynamicResource OnAccent}" StrokeThickness="1.7" StrokeStartLineCap="Round"
                 StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"
                 Data="M 1,5 H 5 M 11,5 H 21 M 1,16 H 12 M 18,16 H 21 M 5,5 A 3,3 0 1 1 11,5 A 3,3 0 1 1 5,5 M 12,16 A 3,3 0 1 1 18,16 A 3,3 0 1 1 12,16"/>
@@ -490,7 +532,62 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
     $userBox = $window.FindName('Username')
     $passwordBox = $window.FindName('Password')
     $notice = $window.FindName('Notice')
-    $state = @{ Saved = $false }
+    $state = @{ Saved = $false; Press = $null; License = $null }
+    $badge = $window.FindName('Badge')
+    function Test-BadgeClick($e) {
+        if ($e.StylusDevice -or [Windows.Input.Keyboard]::Modifiers -ne [Windows.Input.ModifierKeys]::Shift -or
+            $e.RightButton -ne 'Released' -or $e.MiddleButton -ne 'Released' -or
+            $e.XButton1 -ne 'Released' -or $e.XButton2 -ne 'Released') { return $false }
+        # WPF positions are logical pixels relative to the live, scrolled icon.
+        $p = $e.GetPosition($badge)
+        $x = $p.X - $badge.ActualWidth / 2
+        $y = $p.Y - $badge.ActualHeight
+        if ($x -lt -4 -or $x -ge 4 -or $y -lt 4 -or $y -ge 12) { return $false }
+        if (!$state.Press) { return $true }
+        $p = $e.GetPosition($window)
+        return $window.IsMouseCaptured -and
+            [Math]::Abs($p.X - $state.Press.X) -lt [Windows.SystemParameters]::MinimumHorizontalDragDistance -and
+            [Math]::Abs($p.Y - $state.Press.Y) -lt [Windows.SystemParameters]::MinimumVerticalDragDistance
+    }
+    function Reset-BadgeClick {
+        if ($state.Press) {
+            $state.Press = $null
+            if ($window.IsMouseCaptured) { $window.ReleaseMouseCapture() }
+        }
+    }
+    $window.Add_PreviewMouseDown({
+        param($sender, $e)
+        if ($state.Press) { Reset-BadgeClick; return }
+        if ($state.License -or $e.ChangedButton -ne 'Left' -or [Windows.Input.Mouse]::Captured -or
+            !(Test-BadgeClick $e)) { return }
+        if ($window.CaptureMouse()) {
+            $state.Press = $e.GetPosition($window)
+            $e.Handled = $true
+        }
+    })
+    $window.Add_PreviewMouseMove({
+        param($sender, $e)
+        if ($state.Press -and ($e.LeftButton -ne 'Pressed' -or !(Test-BadgeClick $e))) { Reset-BadgeClick }
+    })
+    $window.Add_PreviewMouseUp({
+        param($sender, $e)
+        if (!$state.Press) { return }
+        $open = $e.ChangedButton -eq 'Left' -and (Test-BadgeClick $e)
+        Reset-BadgeClick
+        if ($open) {
+            $e.Handled = $true
+            Show-LicenseWindow $window
+        }
+    })
+    $cancelClick = { if ($state.Press) { Reset-BadgeClick } }
+    $window.Add_PreviewKeyDown($cancelClick)
+    $window.Add_PreviewKeyUp($cancelClick)
+    $window.Add_PreviewMouseWheel($cancelClick)
+    $window.Add_MouseLeave($cancelClick)
+    $window.Add_LostMouseCapture($cancelClick)
+    $window.Add_LostKeyboardFocus($cancelClick)
+    $window.Add_Deactivated($cancelClick)
+    $window.Content.Add_ScrollChanged($cancelClick)
     function Set-Notice([string]$message) {
         $notice.Text = $message
         $notice.Visibility = if ($message) { 'Visible' } else { 'Collapsed' }
@@ -547,7 +644,10 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
     $window.Add_ContentRendered({ [void]$urlBox.Focus() })
     $timer = [Windows.Threading.DispatcherTimer]::new()
     $timer.Interval = [TimeSpan]::FromSeconds(2)
-    $timer.Add_Tick({ Update-WindowTheme $window })
+    $timer.Add_Tick({
+        Update-WindowTheme $window
+        if ($state.License) { Update-WindowTheme $state.License }
+    })
     Update-WindowTheme $window
     $timer.Start()
     try { [void]$window.ShowDialog() }

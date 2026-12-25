@@ -175,7 +175,7 @@ function Read-Host($prompt, [switch]$AsSecureString) {
 
     saved_env = dict(PIA_QB_WEB_PORT=None, PIA_QB_LOGIN=None)
 
-    def settings_fixture(self, checks, dialog=None):
+    def settings_fixture(self, checks, dialog=None, replacements=()):
         # Run the launcher's definitions only. Pipe the fixture through stdin so
         # neither credentials nor script contents appear in process arguments.
         source = self.script.read_text(encoding="utf-8-sig")
@@ -185,6 +185,9 @@ function Read-Host($prompt, [switch]$AsSecureString) {
         if dialog:
             self.assertEqual(definitions.count("[void]$window.ShowDialog()"), 1)
             definitions = definitions.replace("[void]$window.ShowDialog()", dialog)
+        for original, replacement in replacements:
+            self.assertTrue(original in definitions, original)
+            definitions = definitions.replace(original, replacement)
         env, _ = self.prepare([], "", False, FIXTURE_PORT=str(self.server.server_port),
                               PIA_QB_SELF=str(self.script), **self.saved_env)
         profile = self.root / "profile"
@@ -332,6 +335,152 @@ if ($restored.Credential -or $restored.Base.AbsoluteUri -ne 'http://127.0.0.1:80
     throw 'Restore defaults failed'
 }
 """, dialog="Exercise-Dialog")
+
+    def test_settings_pointer(self):
+        # Raise routed events on the real WPF window. Substitute only physical input,
+        # capture and the nested modal call so the fixture never takes desktop focus.
+        self.settings_fixture(r"""
+$sample = @{ Modifiers = 'Shift'; Captured = $false; Opens = 0; X = 20; Y = 48 }
+function Send-Pointer($kind, $button = 'Left') {
+    $device = [Windows.Input.Mouse]::PrimaryDevice
+    $argsForMouse = if ($kind -eq 'PreviewMouseMoveEvent') {
+        [Windows.Input.MouseEventArgs]::new($device, 1)
+    } else {
+        [Windows.Input.MouseButtonEventArgs]::new($device, 1, $button)
+    }
+    $argsForMouse.RoutedEvent = [Windows.UIElement]::${kind}
+    $window.RaiseEvent($argsForMouse)
+    return $argsForMouse.Handled
+}
+function Exercise-Input {
+    $handle = [Windows.Interop.WindowInteropHelper]::new($window).EnsureHandle()
+    $view = $window.Content
+    foreach ($width in 400, 520, 940) {
+        foreach ($scale in 1, 1.5, 2) {
+            $window.FindName('Heading').FontSize = 24 * $scale
+            $view.Measure([Windows.Size]::new($width,600))
+            $view.Arrange([Windows.Rect]::new(0,0,$width,600))
+            $view.UpdateLayout()
+            $card = $view.Content.Children[1]
+            $top = $card.TranslatePoint([Windows.Point]::new(0,0), $badge).Y
+            if ($badge.ActualWidth -ne 40 -or $badge.ActualHeight -ne 40 -or $top -lt 52) {
+                throw 'The pointer target does not fit below the icon'
+            }
+        }
+    }
+    foreach ($modifier in 'None','Control','Shift, Control','Shift, Alt','Shift, Windows') {
+        $sample.Modifiers = $modifier
+        if (Send-Pointer PreviewMouseDownEvent) { throw 'Unexpected modifier accepted' }
+    }
+    $sample.Modifiers = 'Shift'
+    foreach ($button in 'Right','Middle','XButton1','XButton2') {
+        if (Send-Pointer PreviewMouseDownEvent $button) { throw 'Wrong button captured' }
+    }
+    foreach ($point in @(@(15.99,48),@(24,48),@(20,43.99),@(20,52))) {
+        $sample.X, $sample.Y = $point
+        if (Send-Pointer PreviewMouseDownEvent) { throw 'Outside press captured' }
+    }
+    foreach ($case in 'leave','drag','modifier','keyDown','keyUp','capture','focus','outside','other') {
+        $sample.X = 16
+        $sample.Y = 44
+        if (!(Send-Pointer PreviewMouseDownEvent)) { throw "Missing press: $case" }
+        switch ($case) {
+            leave { $sample.X = 15; [void](Send-Pointer PreviewMouseMoveEvent); $sample.X = 16 }
+            drag { $sample.X = 23; [void](Send-Pointer PreviewMouseMoveEvent); $sample.X = 16 }
+            modifier { $sample.Modifiers = 'None' }
+            { $_ -in 'keyDown','keyUp' } {
+                $key = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,
+                    [Windows.Interop.HwndSource]::FromHwnd($handle), 1, 'LeftShift')
+                $key.RoutedEvent = if ($case -eq 'keyDown') { [Windows.UIElement]::PreviewKeyDownEvent }
+                                   else { [Windows.UIElement]::PreviewKeyUpEvent }
+                $window.RaiseEvent($key)
+            }
+            capture {
+                $sample.Captured = $false
+                $lost = [Windows.Input.MouseEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 1)
+                $lost.RoutedEvent = [Windows.UIElement]::LostMouseCaptureEvent
+                $window.RaiseEvent($lost)
+                if ($state.Press) { throw 'Capture loss did not clear the pending press' }
+            }
+            focus {
+                $lost = [Windows.Input.KeyboardFocusChangedEventArgs]::new(
+                    [Windows.Input.Keyboard]::PrimaryDevice, 1, $urlBox, $null)
+                $lost.RoutedEvent = [Windows.UIElement]::LostKeyboardFocusEvent
+                $window.RaiseEvent($lost)
+            }
+            outside { $sample.Y = 52 }
+            other { [void](Send-Pointer PreviewMouseDownEvent Right) }
+        }
+        if ((Send-Pointer PreviewMouseUpEvent) -or $sample.Opens -or $sample.Captured -or $state.Press) {
+            throw "Click survived cancellation: $case"
+        }
+        $sample.Modifiers = 'Shift'
+    }
+    $sample.X = 20
+    $sample.Y = 48
+    if (!(Send-Pointer PreviewMouseDownEvent) -or !(Send-Pointer PreviewMouseUpEvent) -or
+        (Send-Pointer PreviewMouseUpEvent) -or $sample.Opens -ne 1 -or $sample.Captured) {
+        throw 'Expected a single activation'
+    }
+    $window.Close()
+}
+Show-WebUISettings
+""", dialog="Exercise-Input", replacements=[
+            ("[Windows.Input.Keyboard]::Modifiers", "[Enum]::Parse([Windows.Input.ModifierKeys],$sample.Modifiers)"),
+            ("[Windows.Input.Mouse]::Captured", "$sample.Captured"),
+            ("$window.CaptureMouse()", "($sample.Captured = $true)"),
+            ("$window.IsMouseCaptured", "$sample.Captured"),
+            ("$window.ReleaseMouseCapture()", "$sample.Captured = $false"),
+            ("$e.GetPosition($badge)", "[Windows.Point]::new($sample.X,$sample.Y)"),
+            ("$e.GetPosition($window)", "[Windows.Point]::new($sample.X,$sample.Y)"),
+            ("$e.LeftButton", "'Pressed'"),
+            ("[Windows.SystemParameters]::MinimumHorizontalDragDistance", "4"),
+            *[(f"$e.{button}", "'Released'") for button in ("RightButton", "MiddleButton", "XButton1", "XButton2")],
+            ("Show-LicenseWindow $window", "$sample.Opens++"),
+        ])
+
+    def test_license_window(self):
+        license_file = SOURCE.parents[1] / "LICENSE"
+        for folder in ("src", "app"):
+            (self.root / folder).mkdir(exist_ok=True)
+        for target in (self.root / "LICENSE", self.root / "app/LICENSE"):
+            shutil.copyfile(license_file, target)
+            self.addCleanup(target.unlink, missing_ok=True)
+        path = self.settings_fixture(r"""
+function Inspect-License {
+    Update-WindowTheme $dialog
+    $expected = [IO.File]::ReadAllText((Join-Path $env:TEMP 'LICENSE'))
+    if ($dialog.Owner -ne $window -or $state.License -ne $dialog -or
+        $dialog.WindowStartupLocation -ne 'CenterOwner' -or $dialog.ResizeMode -ne 'CanResizeWithGrip' -or
+        $dialog.Width -ne 646 -or $dialog.Height -ne 520 -or !$dialog.FindName('CloseButton').IsCancel) {
+        throw 'Incorrect dialog ownership, sizing or dismissal'
+    }
+    $text = $dialog.FindName('LicenseText')
+    if (!$text.IsReadOnly -or $text.TextWrapping -ne 'Wrap' -or $text.VerticalScrollBarVisibility -ne 'Auto' -or
+        $text.VerticalOffset -ne 0 -or ![string]::Equals($expected, $text.Text, [StringComparison]::Ordinal)) {
+        throw 'Incorrect license text or presentation'
+    }
+    $text.SelectAll()
+    if (!$text.SelectedText) { throw 'Cannot select text' }
+    $dialog.Close()
+    $probe.Count++
+}
+function Exercise-License {
+    [void][Windows.Interop.WindowInteropHelper]::new($window).EnsureHandle()
+    $probe = @{ Count = 0 }
+    $urlBox.Text = 'unsaved'
+    $launcher = $env:PIA_QB_SELF
+    $env:PIA_QB_SELF = Join-Path $env:TEMP 'src\PIA to qB Port.bat'
+    Show-LicenseWindow $window
+    $env:PIA_QB_SELF = $launcher
+    Show-LicenseWindow $window
+    if ($probe.Count -ne 2 -or $state.License -or $urlBox.Text -ne 'unsaved') { throw 'Settings changed' }
+    $window.Close()
+}
+Show-WebUISettings
+""", dialog="Exercise-License", replacements=[("[void]$dialog.ShowDialog()", "Inspect-License")])
+        self.assertFalse(path.exists())
+        self.assertFalse(self.server.calls)
 
     def test_settings_shortcut(self):
         env, _ = self.prepare([], "Inactive", False, PIA_QB_ONCE="1", **self.saved_env)
