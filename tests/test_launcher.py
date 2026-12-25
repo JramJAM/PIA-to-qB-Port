@@ -53,7 +53,7 @@ class WebUI(BaseHTTPRequestHandler):
             time.sleep(7)
             return
         self.send_response(status)
-        if self.path == LOGIN and text in ("Ok.", ""):
+        if self.path.endswith(LOGIN) and text in ("Ok.", ""):
             self.send_header("Set-Cookie", "QBT_SID_1=fixture; Path=/; HttpOnly")
         if status == 302:
             self.send_header("Location", "/unexpected")
@@ -93,7 +93,9 @@ class Launcher(unittest.TestCase):
                    TEMP=str(self.root), TMP=str(self.root), USERPROFILE=str(self.root),
                    PIA_QB_WEB_PORT=str(self.server.server_port), PIA_QB_LOGIN="0",
                    OUTPUT=output, STATUS="0", PORT="9999")
+        env["LOCALAPPDATA"] = str(self.root / "profile")
         env.update(extra)
+        env = {k: v for k, v in env.items() if v is not None}
         launcher = self.script
         if login:
             # Only replace interactive input. Exercise the real login and cookie handling.
@@ -122,8 +124,8 @@ function Read-Host($prompt, [switch]$AsSecureString) {
         self.assertFalse((self.root / "unexpected.txt").exists())
         return result
 
-    def monitor(self, ports, replies, ready, key=b"c", login=False, shorten=True):
-        env, launcher = self.prepare(replies, "", login)
+    def monitor(self, ports, replies, ready, key=b"c", login=False, shorten=True, **extra):
+        env, launcher = self.prepare(replies, "", login, **extra)
         inputs = self.root / "ports.txt"
         queries = self.root / "queries.txt"
         inputs.write_text("\n".join(ports), encoding="ascii")
@@ -170,6 +172,200 @@ function Read-Host($prompt, [switch]$AsSecureString) {
                 finally:
                     kernel.CloseHandle(ctypes.c_void_p(handle))
         return text
+
+    saved_env = dict(PIA_QB_WEB_PORT=None, PIA_QB_LOGIN=None)
+
+    def settings_fixture(self, checks, dialog=None):
+        # Run the launcher's definitions only. Pipe the fixture through stdin so
+        # neither credentials nor script contents appear in process arguments.
+        source = self.script.read_text(encoding="utf-8-sig")
+        _, start, source = source.partition("\n# PowerShell entry\n")
+        definitions, end, _ = source.partition("\n# Run launcher\n")
+        self.assertTrue(start and end, "Missing launcher section markers")
+        if dialog:
+            self.assertEqual(definitions.count("[void]$window.ShowDialog()"), 1)
+            definitions = definitions.replace("[void]$window.ShowDialog()", dialog)
+        env, _ = self.prepare([], "", False, FIXTURE_PORT=str(self.server.server_port),
+                              PIA_QB_SELF=str(self.script), **self.saved_env)
+        profile = self.root / "profile"
+        self.assertEqual(Path(env["LOCALAPPDATA"]), profile)
+        profile.mkdir(exist_ok=True)
+        path = profile / "PIA to qB Port" / "settings.dat"
+        self.addCleanup(path.unlink, missing_ok=True)
+        fixture = """
+$url = 'http://127.0.0.1/qb'
+$port = $env:FIXTURE_PORT
+$user = 'fixture-user&\u00e9'
+$secret = ConvertTo-SecureString 'fixture&=+\u2603' -AsPlainText -Force
+function Save-FixtureLogin {
+    Save-WebUISettings (New-WebUISettings $url $port $user $secret)
+    $saved = Get-WebUISettings
+    if ($saved.Base.AbsoluteUri -ne "http://127.0.0.1:$port/qb/" -or !$saved.Credential) {
+        throw 'Saved connection did not round-trip'
+    }
+}
+"""
+        command = """$ErrorActionPreference = 'Stop'
+$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
+& ([scriptblock]::Create($reader.ReadToEnd()))"""
+        shell = self.system / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        proc = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", command],
+                              cwd=self.root, env=env, capture_output=True, timeout=15,
+                              creationflags=subprocess.CREATE_NO_WINDOW,
+                              input=(definitions + fixture + checks).encode("utf-8"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return path
+
+    def test_settings_defaults_and_validation(self):
+        self.settings_fixture("""
+$defaults = Get-WebUISettings
+if ($defaults.Base.AbsoluteUri -ne 'http://127.0.0.1:8080/' -or $defaults.Credential) {
+    throw 'Unexpected default connection'
+}
+$remote = New-WebUISettings 'https://example.invalid/my/qb/' '65535' '' $null
+if ($remote.Base.AbsoluteUri -ne 'https://example.invalid:65535/my/qb/') { throw 'Wrong base' }
+$null = New-WebUISettings 'http://localhost' '1' '' $null
+function Assert-InvalidSettings($address, $number, $name, $password) {
+    try { $null = New-WebUISettings $address $number $name $password } catch { return }
+    throw "Accepted invalid connection for $address on port $number"
+}
+foreach ($address in 'localhost', 'ftp://localhost', 'http://user@localhost',
+                     'http://localhost/?query', 'http://localhost/#fragment',
+                     'http://example.invalid', 'http://localhost:0', 'http://localhost:99999') {
+    Assert-InvalidSettings $address $port '' $null
+}
+foreach ($number in '0', '65536', '-1', '12.3', '80/path') {
+    Assert-InvalidSettings $url $number '' $null
+}
+Assert-InvalidSettings $url $port $user $null
+Assert-InvalidSettings $url $port '' $secret
+Assert-InvalidSettings 'http://localhost:80' '8080' '' $null
+""")
+
+    def test_saved_login_and_clear(self):
+        path = self.settings_fixture("Save-FixtureLogin")
+        blob = path.read_bytes()
+        for token in ("fixture-user", "fixture&=+"):
+            for encoding in ("utf-8", "utf-16le"):
+                self.assertNotIn(token.encode(encoding), blob)
+        replies = [(200, "Ok."), (200, OLD), (200, ""), (200, GOOD)]
+        result = self.launch(replies, success=True, **self.saved_env)
+        self.assertNotIn("fixture", result)
+        first, *rest = self.server.calls
+        self.assertEqual(first[:3], ("POST", "/qb" + LOGIN, {
+            "username": ["fixture-user&\u00e9"], "password": ["fixture&=+\u2603"]}))
+        self.assertEqual([c[1] for c in rest], ["/qb" + p for p in (GET, SET, GET)])
+        for _, _, _, headers in self.server.calls:
+            self.assertEqual(headers["Referer"], f"http://127.0.0.1:{self.server.server_port}/qb/")
+        self.assertTrue(all(h["Cookie"] == "QBT_SID_1=fixture" for _, _, _, h in rest))
+        result = self.launch([(200, "Fails.")], **self.saved_env)
+        self.assertNotIn("fixture", result)
+        self.assertEqual([c[1] for c in self.server.calls], ["/qb" + LOGIN])
+
+        self.settings_fixture("Save-WebUISettings (New-WebUISettings $url $port '' $null)")
+        self.launch([(200, GOOD)], success=True, **self.saved_env)
+        self.assertEqual([c[1] for c in self.server.calls], ["/qb" + GET])
+        self.assertNotIn("Cookie", self.server.calls[0][3])
+
+    def test_settings_overrides_and_corruption(self):
+        path = self.settings_fixture("Save-FixtureLogin")
+        original = path.read_bytes()
+        self.launch([(200, GOOD)], success=True, PIA_QB_LOGIN=None)
+        self.assertEqual([c[1] for c in self.server.calls], [GET])
+        self.assertNotIn("Cookie", self.server.calls[0][3])
+        self.assertEqual(path.read_bytes(), original)
+
+        path.write_bytes(b"broken settings")
+        # Invalid PIA output also prevents a real request if defaults are used by mistake.
+        result = self.launch(output="Inactive", **self.saved_env)
+        self.assertNotIn("Getting forwarded port", result)
+        self.assertFalse(self.server.calls)
+        result = self.launch(output="Inactive", PIA_QB_WEB_PORT=None, PIA_QB_LOGIN="0")
+        self.assertIn("PIA must return", result)
+        self.assertEqual(path.read_bytes(), b"broken settings")
+
+    def test_settings_window(self):
+        # Instantiate the real WPF controls and click handlers without opening a desktop window.
+        self.settings_fixture("""
+function Click-Button($name) {
+    $window.FindName($name).RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+}
+function Exercise-Dialog {
+    if (!$window.FindName('Cancel').IsCancel -or !$window.FindName('Save').IsDefault) {
+        throw 'Missing keyboard shortcuts'
+    }
+    if ($case -eq 'first') {
+        if ($urlBox.Text -ne 'http://127.0.0.1' -or $portBox.Text -ne '8080' -or
+            $userBox.Text -or $passwordBox.Password) { throw 'Unexpected defaults in window' }
+        $portBox.Text = '0'
+        Click-Button Save
+        if (!$notice.Text -or (Test-Path -LiteralPath (Get-SettingsPath))) { throw 'Invalid port saved' }
+        $urlBox.Text = $url
+        $portBox.Text = $port
+        $userBox.Text = $user
+        $passwordBox.Password = 'sample password'
+        Click-Button Save
+    } else {
+        if ($userBox.Text -ne $user -or $passwordBox.Password -ne 'sample password') {
+            throw 'Missing saved sign-in'
+        }
+        if ($case -eq 'reset') {
+            Click-Button Reset
+            Click-Button Save
+        } else {
+            if ($case -eq 'Url') { $passwordBox.Password += 'x' }
+            $window.FindName($case).Text = 'changed'
+            if ($passwordBox.Password) { throw 'Password retained for changed connection' }
+            $window.Close()
+        }
+    }
+}
+$case = 'first'
+if (!(Show-WebUISettings)) { throw 'Save failed' }
+foreach ($case in 'Port', 'Url', 'Username') {
+    if (Show-WebUISettings) { throw 'Close saved changes' }
+}
+$case = 'reset'
+if (!(Show-WebUISettings)) { throw 'Reset failed' }
+$restored = Get-WebUISettings
+if ($restored.Credential -or $restored.Base.AbsoluteUri -ne 'http://127.0.0.1:8080/') {
+    throw 'Restore defaults failed'
+}
+""", dialog="Exercise-Dialog")
+
+    def test_settings_shortcut(self):
+        env, _ = self.prepare([], "Inactive", False, PIA_QB_ONCE="1", **self.saved_env)
+        shortcut = self.root / "Settings.bat"
+        shutil.copyfile(SOURCE.with_name(shortcut.name), shortcut)
+        original = self.script.read_bytes()
+        self.addCleanup(self.script.write_bytes, original)
+        # Stand in for the human closing the dialog and verify no PIA check follows.
+        self.script.write_bytes(original.replace(b"[void]$window.ShowDialog()",
+                                                 b"Write-Host 'Settings opened'; $window.Close()"))
+        proc = subprocess.run([env["COMSPEC"], "/d", "/c", shortcut.name], cwd=self.root,
+                              env=env, input=b"\r\n", capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(b"Settings opened", proc.stdout)
+        self.assertNotIn(b"Getting forwarded port", proc.stdout)
+        self.assertFalse(self.server.calls)
+
+    def test_monitor_settings_change(self):
+        self.settings_fixture("Save-FixtureLogin")
+        original = self.script.read_bytes()
+        self.addCleanup(self.script.write_bytes, original)
+        # Queue the dialog during the first check. Save a different path without sign-in.
+        source = self.script.read_text()
+        source = source.replace("Settings = $false; Input", "Settings = $true; Input")
+        source = source.replace("[void]$window.ShowDialog()", """
+            $urlBox.Text = 'http://127.0.0.1/changed'
+            $userBox.Clear()
+            $window.FindName('Save').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        """)
+        self.script.write_text(source, encoding="ascii")
+        self.monitor(["48123"], [(200, "Ok."), (200, GOOD), (200, GOOD)],
+                     lambda _: len(self.server.calls) >= 3, shorten=False, **self.saved_env)
+        self.assertEqual([c[1] for c in self.server.calls], ["/qb" + LOGIN, "/qb" + GET, "/changed" + GET])
+        self.assertNotIn("Cookie", self.server.calls[-1][3])
 
     def test_monitor_recovery(self):
         replies = [(200, GOOD), (503, ""), (200, GOOD), (200, ""), (200, OLD)]

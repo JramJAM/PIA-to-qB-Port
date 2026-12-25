@@ -2,11 +2,11 @@
 setlocal DisableDelayedExpansion
 rem Optional environment settings: PIA_QB_WEB_PORT, PIA_QB_LOGIN=1, PIA_QB_ONCE=1.
 set "PIA_QB_SELF=%~f0"
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -Command "$source = [IO.File]::ReadAllText($env:PIA_QB_SELF); & ([scriptblock]::Create(($source -split '(?m)^# PowerShell entry', 2)[1]))" || goto failed
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -STA -Command "$source = [IO.File]::ReadAllText($env:PIA_QB_SELF); & ([scriptblock]::Create(($source -split '(?m)^# PowerShell entry', 2)[1]))" || goto failed
 exit /b 0
 
 :failed
-echo Port not confirmed. Check the message above.
+if not defined PIA_QB_SETTINGS echo Port not confirmed. Check the message above.
 pause
 exit /b 1
 
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 # The console and all requests belong to this process. No scheduled jobs.
 $once = $env:PIA_QB_ONCE -eq '1'
 $interval = [TimeSpan]::FromMinutes(10)
-$control = @{ Stop = $false; Input = $null; Read = $null; Byte = [byte[]]::new(1) }
+$control = @{ Stop = $false; Settings = $false; Input = $null; Read = $null; Byte = [byte[]]::new(1) }
 
 function Check-Stop {
     if ($once) { return }
@@ -30,7 +30,9 @@ function Check-Stop {
         $control.Read = $null
     } else {
         while ([Console]::KeyAvailable) {
-            if ([Console]::ReadKey($true).KeyChar -in 'C','c') {
+            $key = [Console]::ReadKey($true).KeyChar
+            if ($key -in 'S','s' -and !$override) { $control.Settings = $true }
+            if ($key -in 'C','c') {
                 $control.Stop = $true
                 break
             }
@@ -113,7 +115,7 @@ function Invoke-WebUI([string]$path, [hashtable]$fields) {
             $response = $task.GetAwaiter().GetResult()
         } catch {
             if ($task.IsCanceled) { throw 'The qBittorrent Web UI timed out. Check it before retrying.' }
-            throw "Cannot reach the Web UI at $base. Check qBittorrent and PIA_QB_WEB_PORT."
+            throw "Cannot reach the Web UI at $base. Check qBittorrent and the Web UI address and port."
         }
         $status = [int]$response.StatusCode
         if ($status -in 401,403) {
@@ -122,9 +124,10 @@ function Invoke-WebUI([string]$path, [hashtable]$fields) {
                 $session.SignedIn = $false
                 throw "Web UI access denied (HTTP $status). Check credentials and access restrictions."
             }
-            throw "Web UI access denied (HTTP $status). Check access or set PIA_QB_LOGIN=1 to sign in."
+            if ($override) { throw "Web UI access denied (HTTP $status). Check access or set PIA_QB_LOGIN=1 to sign in." }
+            throw "Web UI access denied (HTTP $status). Check access or enter your sign-in details in Settings.bat."
         }
-        if ($status -notin 200,204) { throw "Web UI returned HTTP $status. Check the local Web UI port." }
+        if ($status -notin 200,204) { throw "Web UI returned HTTP $status. Check the Web UI port." }
         return $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
     } finally {
         if ($response) { $response.Dispose() }
@@ -148,7 +151,7 @@ function Connect-WebUI {
     }
     if ($reply.Trim() -notin '', 'Ok.' -or !$handler.CookieContainer.GetCookies($base).Count) {
         $session.Rejected = $true
-        throw 'Web UI login failed. Check the username and password before retrying.'
+        throw 'Web UI login failed. Check your username and password before retrying.'
     }
     $session.SignedIn = $true
 }
@@ -187,46 +190,444 @@ function Show-Failure($failure) {
     if ($failure.Exception -is [Management.Automation.RuntimeException] -and $failure.FullyQualifiedErrorId -eq $failure.Exception.Message) {
         Write-Host "ERROR: $($failure.Exception.Message)"
     } else {
-        Write-Host 'ERROR: Could not complete the check. Verify PIA, Windows PowerShell and the local Web UI.'
+        Write-Host 'ERROR: Could not complete the check. Verify PIA, Windows PowerShell and the Web UI.'
     }
 }
 
+# Connection profiles stay in the current Windows account, outside the launcher.
+function Get-SettingsPath {
+    if (!$env:LOCALAPPDATA) { throw 'Local application data is unavailable.' }
+    return [IO.Path]::Combine($env:LOCALAPPDATA, 'PIA to qB Port', 'settings.dat')
+}
+
+function New-WebUISettings([string]$url, [string]$port, [string]$username, [Security.SecureString]$password) {
+    $number = Convert-PortNumber $port.Trim() 'Enter a Web UI port from 1 to 65535.'
+    $url = $url.Trim()
+    # Parse the authority separately so an explicit default port cannot be lost by System.Uri.
+    if ($url -notmatch '\Ahttps?://(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::(?<port>[0-9]+))?(?:/[^\s\\?#]*)?\z') {
+        throw 'Enter an HTTP or HTTPS URL without a login, query or fragment.'
+    }
+    $inlinePort = $Matches.port
+    $uri = $null
+    if (![uri]::TryCreate($url, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.HostNameType -notin 'Dns','IPv4','IPv6' -or !$uri.IsWellFormedOriginalString()) {
+        throw 'Enter a valid Web UI URL, such as http://127.0.0.1.'
+    }
+    if ($inlinePort -and $uri.Port -ne $number) {
+        throw 'The ports differ. Remove the port from the URL and enter it in Port.'
+    }
+    if ($uri.Scheme -eq 'http' -and $uri.Host -notin 'localhost','127.0.0.1','[::1]') {
+        throw 'Use HTTPS for a Web UI outside localhost.'
+    }
+    $builder = [UriBuilder]::new($uri)
+    $builder.Port = -1
+    $builder.Path = $uri.AbsolutePath.TrimEnd('/') + '/'
+    $address = $builder.Uri.AbsoluteUri.TrimEnd('/')
+    $builder.Port = $number
+    $credential = $null
+    $username = $username.Trim()
+    if ($username -or $password.Length) {
+        if (!$username -or !$password.Length) {
+            throw 'Enter both a username and password, or leave both blank.'
+        }
+        $credential = [PSCredential]::new($username, $password)
+    }
+    return [pscustomobject]@{ Url = $address; Port = $number; Base = $builder.Uri; Credential = $credential }
+}
+
+function Get-DefaultSettings {
+    return New-WebUISettings 'http://127.0.0.1' '8080' '' $null
+}
+
+function Save-WebUISettings($settings) {
+    # Protect the whole record, including the destination and username, before writing any bytes.
+    $temp = $null
+    $bytes = $null
+    try {
+        Add-Type -AssemblyName System.Security
+        $path = Get-SettingsPath
+        $record = @{ Url = $settings.Url; Port = $settings.Port; Username = ''; Password = '' }
+        if ($settings.Credential) {
+            $record.Username = $settings.Credential.UserName
+            $record.Password = $settings.Credential.GetNetworkCredential().Password
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $record -Compress))
+        $protected = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, 'CurrentUser')
+        $folder = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        $temp = [IO.Path]::Combine($folder.FullName, [IO.Path]::GetRandomFileName())
+        [IO.File]::WriteAllBytes($temp, $protected)
+        if ([IO.File]::Exists($path)) { [IO.File]::Replace($temp, $path, [NullString]::Value) }
+        else { [IO.File]::Move($temp, $path) }
+    } catch {
+        throw 'Could not save settings. Check access to your local application data and try again.'
+    } finally {
+        if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }
+        if ($temp -and [IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
+function Get-WebUISettings {
+    $path = Get-SettingsPath
+    $bytes = $null
+    try {
+        try { $protected = [IO.File]::ReadAllBytes($path) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return Get-DefaultSettings }
+        Add-Type -AssemblyName System.Security
+        $bytes = [Security.Cryptography.ProtectedData]::Unprotect($protected, $null, 'CurrentUser')
+        $record = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($bytes))
+        $secret = $null
+        if ($record.Password) { $secret = ConvertTo-SecureString $record.Password -AsPlainText -Force }
+        return New-WebUISettings $record.Url $record.Port $record.Username $secret
+    } catch {
+        throw 'Could not read saved settings. Open Settings.bat and save the connection again.'
+    } finally {
+        if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }
+    }
+}
+
+function Update-WindowTheme($window) {
+    $key = 'HKEY_CURRENT_USER\Software\Microsoft\'
+    $dark = [Microsoft.Win32.Registry]::GetValue($key + 'Windows\CurrentVersion\Themes\Personalize', 'AppsUseLightTheme', 1) -eq 0
+    $scale = [Math]::Max(100, [int][Microsoft.Win32.Registry]::GetValue($key + 'Accessibility', 'TextScaleFactor', 100)) / 100
+    $contrast = [Windows.SystemParameters]::HighContrast
+    $accent = [Windows.SystemColors]::HighlightColor
+    if (!$contrast) {
+        try {
+            $ui = [Windows.UI.ViewManagement.UISettings,Windows.UI.ViewManagement,ContentType=WindowsRuntime]::new()
+            $accent = $ui.GetColorValue($(if ($dark) { 'AccentLight2' } else { 'AccentDark1' }))
+        } catch { }
+    }
+    $signature = "$dark $contrast $scale $accent $([Windows.SystemColors]::WindowColor) $([Windows.SystemColors]::WindowTextColor)"
+    if ($window.Tag -eq $signature) { return }
+    $window.Tag = $signature
+    if ($contrast) {
+        $c = [Windows.SystemColors]
+        $colors = @{Canvas=$c::WindowColor; Panel=$c::WindowColor; FieldFill=$c::WindowColor
+            Edge=$c::WindowTextColor; Text=$c::WindowTextColor; Muted=$c::WindowTextColor
+            Accent=$c::HighlightColor; OnAccent=$c::HighlightTextColor; ErrorText=$c::WindowTextColor}
+    } elseif ($dark) {
+        $colors = @{Canvas='#202020'; Panel='#2B2B2B'; FieldFill='#373737'; Edge='#454545'
+            Text='#FFFFFF'; Muted='#CDCDCD'; Accent='#76B9ED'; OnAccent='#000000'; ErrorText='#FF9999'}
+    } else {
+        $colors = @{Canvas='#F3F3F3'; Panel='#FCFCFC'; FieldFill='#FFFFFF'; Edge='#DADADA'
+            Text='#191919'; Muted='#575757'; Accent='#005A9E'; OnAccent='#FFFFFF'; ErrorText='#B42318'}
+    }
+    if (!$contrast) {
+        # Keep the user's accent while making the button label and focus underline legible.
+        $color = [Windows.Media.Color]::FromRgb($accent.R, $accent.G, $accent.B)
+        $limit = if ($dark) { 0.36 } else { 0.18 }
+        $target = if ($dark) { 1 } else { 0 }
+        while ($true) {
+            $light = 0.2126*$color.ScR + 0.7152*$color.ScG + 0.0722*$color.ScB
+            if (($dark -and $light -ge $limit) -or (!$dark -and $light -le $limit)) { break }
+            $color = [Windows.Media.Color]::FromScRgb(1, 0.8*$color.ScR+0.2*$target,
+                0.8*$color.ScG+0.2*$target, 0.8*$color.ScB+0.2*$target)
+        }
+        $colors.Accent = $color
+    }
+    foreach ($name in $colors.Keys) {
+        $window.Resources[$name] = [Windows.Media.SolidColorBrush]::new([Windows.Media.Color]$colors[$name])
+    }
+    $window.FontSize = 14 * $scale
+    $window.FindName('Heading').FontSize = 24 * $scale
+    $window.MaxHeight = [Windows.SystemParameters]::WorkArea.Height
+    $handle = [Windows.Interop.WindowInteropHelper]::new($window).Handle
+    if ($handle -and ('WindowChrome' -as [type])) {
+        $flag = [int]($dark -and !$contrast)
+        [void][WindowChrome]::DwmSetWindowAttribute($handle, 20, [ref]$flag, 4)
+    }
+}
+
+function Show-WebUISettings {
+    Add-Type -AssemblyName PresentationFramework
+    if (!('WindowChrome' -as [type])) {
+        try {
+            Add-Type -Name WindowChrome -Namespace '' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+'@
+        } catch { } # The native title bar remains available on older systems.
+    }
+    $window = [Windows.Markup.XamlReader]::Parse(@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PIA to qB Port settings" WindowStartupLocation="CenterScreen"
+        Width="536" MinWidth="416" SizeToContent="Height" ResizeMode="CanResizeWithGrip"
+        FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display" Background="{DynamicResource Canvas}"
+        Foreground="{DynamicResource Text}">
+  <Window.Resources>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="Background" Value="{DynamicResource Panel}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Edge}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="18,16"/>
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Field" TargetType="Control">
+      <Setter Property="Background" Value="{DynamicResource FieldFill}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+      <Setter Property="Padding" Value="6,5"/>
+      <Setter Property="Margin" Value="0,6,0,0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Control">
+            <Border x:Name="Frame" Background="{TemplateBinding Background}"
+                    BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="5">
+              <Grid>
+                <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                              Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+                <Border x:Name="Line" VerticalAlignment="Bottom" Height="1" Margin="1,0"
+                        Background="{DynamicResource Muted}" CornerRadius="1"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Muted}"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                <Setter TargetName="Line" Property="Height" Value="3"/>
+                <Setter TargetName="Line" Property="Background" Value="{DynamicResource Accent}"/>
+                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="15,7"/>
+      <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+      <Setter Property="Background" Value="{DynamicResource FieldFill}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Edge}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="ButtonFrame" CornerRadius="5" BorderThickness="1"
+                    BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}">
+              <Grid>
+                <Border x:Name="Hover" CornerRadius="4" Background="{TemplateBinding Foreground}" Opacity="0"/>
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center"
+                                  VerticalAlignment="Center" RecognizesAccessKey="True"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hover" Property="Opacity" Value="0.08"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Hover" Property="Opacity" Value="0.18"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="ButtonFrame" Property="BorderBrush" Value="{DynamicResource Text}"/>
+                <Setter TargetName="ButtonFrame" Property="BorderThickness" Value="2"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <StackPanel Margin="24,22,24,24">
+      <DockPanel Margin="0,0,0,18">
+        <Border Background="{DynamicResource Accent}" Width="40" Height="40" CornerRadius="10" Margin="0,0,13,0">
+          <Path Stroke="{DynamicResource OnAccent}" StrokeThickness="1.7" StrokeStartLineCap="Round"
+                StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Data="M 1,5 H 5 M 11,5 H 21 M 1,16 H 12 M 18,16 H 21 M 5,5 A 3,3 0 1 1 11,5 A 3,3 0 1 1 5,5 M 12,16 A 3,3 0 1 1 18,16 A 3,3 0 1 1 12,16"/>
+        </Border>
+        <TextBlock x:Name="Heading" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center"
+                   TextWrapping="Wrap" Text="qBittorrent Web UI"/>
+      </DockPanel>
+      <Border Style="{StaticResource Card}">
+        <StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="14"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Text="Web UI URL" FontWeight="SemiBold"/>
+              <TextBox x:Name="Url" AutomationProperties.Name="Web UI URL" Style="{StaticResource Field}" MaxLength="2048"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="Port" FontWeight="SemiBold"/>
+              <TextBox x:Name="Port" AutomationProperties.Name="Web UI port" Style="{StaticResource Field}"/>
+            </StackPanel>
+          </Grid>
+          <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0"
+                     Text="Use the Web UI port here. PIA supplies the listening port."/>
+        </StackPanel>
+      </Border>
+      <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+        <StackPanel>
+          <TextBlock FontWeight="SemiBold" Text="Sign-in (optional)"/>
+          <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,14"
+                     Text="Leave both fields blank if qBittorrent allows connections from localhost without signing in."/>
+          <TextBlock Text="Username"/>
+          <TextBox x:Name="Username" AutomationProperties.Name="Username" Style="{StaticResource Field}"/>
+          <TextBlock Margin="0,12,0,0" Text="Password"/>
+          <PasswordBox x:Name="Password" AutomationProperties.Name="Password" Style="{StaticResource Field}"/>
+          <DockPanel Margin="0,12,0,0">
+            <Path Stroke="{DynamicResource Muted}" StrokeThickness="1.2" StrokeLineJoin="Round"
+                  Margin="1,3,8,0" VerticalAlignment="Top" Data="M1,6 H13 V14 H1 Z M4,6 V4 A3,3 0 0 1 10,4 V6 M7,9 V11"/>
+            <TextBlock Style="{StaticResource Hint}" Text="Windows encrypts saved settings for your account."/>
+          </DockPanel>
+        </StackPanel>
+      </Border>
+      <TextBlock x:Name="Notice" Visibility="Collapsed" Margin="0,12,0,0" TextWrapping="Wrap"
+                 Foreground="{DynamicResource ErrorText}" AutomationProperties.LiveSetting="Assertive"/>
+      <WrapPanel Margin="0,14,0,0" HorizontalAlignment="Right">
+        <Button x:Name="Reset" Content="_Restore defaults" Background="Transparent" BorderBrush="Transparent"
+                Foreground="{DynamicResource Accent}" Padding="8,7" Margin="0,6,12,0"/>
+        <Button x:Name="Cancel" IsCancel="True" Content="Cancel" MinWidth="94" Margin="0,6,8,0"/>
+        <Button x:Name="Save" IsDefault="True" Content="_Save" FontWeight="SemiBold" MinWidth="94" Margin="0,6,0,0"
+                Background="{DynamicResource Accent}" BorderBrush="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"/>
+      </WrapPanel>
+    </StackPanel>
+  </ScrollViewer>
+</Window>
+'@)
+    $urlBox = $window.FindName('Url')
+    $portBox = $window.FindName('Port')
+    $userBox = $window.FindName('Username')
+    $passwordBox = $window.FindName('Password')
+    $notice = $window.FindName('Notice')
+    $state = @{ Saved = $false }
+    function Set-Notice([string]$message) {
+        $notice.Text = $message
+        $notice.Visibility = if ($message) { 'Visible' } else { 'Collapsed' }
+    }
+    try { $initial = Get-WebUISettings }
+    catch {
+        $initial = Get-DefaultSettings
+        Set-Notice 'Saved settings could not be read. Save to replace them, or cancel to keep the original file.'
+    }
+    $urlBox.Text = $initial.Url
+    $portBox.Text = $initial.Port
+    if ($initial.Credential) {
+        $userBox.Text = $initial.Credential.UserName
+        $passwordBox.Password = $initial.Credential.GetNetworkCredential().Password
+        $initial.Credential.Password.Dispose()
+    }
+    $identityChanged = {
+        $current = $passwordBox.SecurePassword
+        try {
+            if ($current.Length) {
+                $passwordBox.Clear()
+                Set-Notice 'The connection changed. Enter the password again or leave both sign-in fields blank.'
+            }
+            if (!$userBox.Text) { Set-Notice '' }
+        } finally { $current.Dispose() }
+    }
+    $urlBox.Add_TextChanged($identityChanged)
+    $portBox.Add_TextChanged($identityChanged)
+    $userBox.Add_TextChanged($identityChanged)
+    $passwordBox.Add_PasswordChanged({ Set-Notice '' })
+    $window.FindName('Reset').Add_Click({
+        $defaults = Get-DefaultSettings
+        $urlBox.Text = $defaults.Url
+        $portBox.Text = $defaults.Port
+        $userBox.Clear()
+        $passwordBox.Clear()
+        Set-Notice ''
+    })
+    $window.FindName('Save').Add_Click({
+        $password = $passwordBox.SecurePassword
+        try {
+            $change = New-WebUISettings $urlBox.Text $portBox.Text $userBox.Text $password
+            Save-WebUISettings $change
+            $state.Saved = $true
+            $window.Close()
+        } catch {
+            if ($_.FullyQualifiedErrorId -eq $_.Exception.Message) { Set-Notice $_.Exception.Message }
+            else { Set-Notice 'Could not save this connection. Check your settings and try again.' }
+        } finally {
+            $password.Dispose()
+        }
+    })
+    $window.Add_SourceInitialized({ $window.Tag = $null; Update-WindowTheme $window })
+    $window.Add_ContentRendered({ [void]$urlBox.Focus() })
+    $timer = [Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromSeconds(2)
+    $timer.Add_Tick({ Update-WindowTheme $window })
+    Update-WindowTheme $window
+    $timer.Start()
+    try { [void]$window.ShowDialog() }
+    finally {
+        $timer.Stop()
+        $passwordBox.Clear()
+    }
+    return $state.Saved
+}
+
+function Close-WebUI {
+    if ($client) { $client.Dispose() }
+    elseif ($handler) { $handler.Dispose() }
+    if ($credential) { $credential.Password.Dispose() }
+}
+
+# Run launcher
 $credential = $null
-$session = @{ SignedIn = $false; Rejected = $false }
 $client = $null
 $handler = $null
 try {
-    $webPort = 8080
-    if ($env:PIA_QB_WEB_PORT) {
-        $webPort = Convert-PortNumber $env:PIA_QB_WEB_PORT 'Set PIA_QB_WEB_PORT to a number from 1 to 65535.'
+    if ($env:PIA_QB_SETTINGS -eq '1') {
+        [void](Show-WebUISettings)
+        exit 0
     }
-    $login = $env:PIA_QB_LOGIN -eq '1'
-    if ($env:PIA_QB_LOGIN -and $env:PIA_QB_LOGIN -notin '0','1') { throw 'Set PIA_QB_LOGIN to 0 or 1.' }
+
+    # Legacy command-line options always describe an independent local connection.
+    # A port override must never direct saved credentials to a different service.
+    $override = $env:PIA_QB_WEB_PORT -or $env:PIA_QB_LOGIN
+    if ($override) {
+        $webPort = 8080
+        if ($env:PIA_QB_WEB_PORT) {
+            $webPort = Convert-PortNumber $env:PIA_QB_WEB_PORT 'Set PIA_QB_WEB_PORT to a number from 1 to 65535.'
+        }
+        if ($env:PIA_QB_LOGIN -and $env:PIA_QB_LOGIN -notin '0','1') { throw 'Set PIA_QB_LOGIN to 0 or 1.' }
+        $base = [uri]"http://127.0.0.1:$webPort/"
+        if ($env:PIA_QB_LOGIN -eq '1') { $credential = Read-WebUICredential }
+    } else {
+        $settingsPath = Get-SettingsPath
+    }
     Add-Type -AssemblyName System.Net.Http
-    $base = [uri]"http://127.0.0.1:$webPort/"
-    $handler = [Net.Http.HttpClientHandler]::new()
-    $handler.UseProxy = $false
-    $handler.AllowAutoRedirect = $false
-    $client = [Net.Http.HttpClient]::new($handler)
-    $client.BaseAddress = [uri]::new($base, 'api/v2/')
-    $client.DefaultRequestHeaders.Referrer = $base
-    $client.Timeout = [TimeSpan]::FromSeconds(5)
-    $client.MaxResponseContentBufferSize = 1048576
-    if ($login) { $credential = Read-WebUICredential }
     if (!$once) {
-        if ([Console]::IsInputRedirected) { $control.Input = [Console]::OpenStandardInput() }
         $banner = 'Monitoring every 10 minutes. Press C to stop and close.'
-        Write-Host $banner
+        if ([Console]::IsInputRedirected) { $control.Input = [Console]::OpenStandardInput() }
+        elseif (!$override) { $banner += ' Press S for settings.' }
     }
 
     $firstCheck = $true
     do {
+        # Reopen the connection only when necessary. Never carry a cookie across a settings change.
+        if (!$override) { $stamp = [IO.File]::GetLastWriteTimeUtc($settingsPath) }
+        if (!$client -or $stamp -ne $loadedStamp) {
+            if ($client) {
+                Close-WebUI
+                $client = $handler = $credential = $null
+            }
+            if (!$override) {
+                $profileSettings = Get-WebUISettings
+                $base = $profileSettings.Base
+                $credential = $profileSettings.Credential
+                $loadedStamp = $stamp
+            }
+            $login = $null -ne $credential
+            $session = @{ SignedIn = $false; Rejected = $false }
+            $handler = [Net.Http.HttpClientHandler]::new()
+            $handler.UseProxy = $false
+            $handler.AllowAutoRedirect = $false
+            $client = [Net.Http.HttpClient]::new($handler)
+            $client.BaseAddress = [uri]::new($base, 'api/v2/')
+            $client.DefaultRequestHeaders.Referrer = $base
+            $client.Timeout = [TimeSpan]::FromSeconds(5)
+            $client.MaxResponseContentBufferSize = 1048576
+        }
+
         Check-Stop
         if (!$firstCheck -and ![Console]::IsOutputRedirected) {
             # Keep the last result visible until the next check actually starts.
             try { [Console]::Clear() } catch [IO.IOException] { }  # Some hosts cannot clear.
-            Write-Host $banner
         }
+        if (!$once -and ($firstCheck -or ![Console]::IsOutputRedirected)) { Write-Host $banner }
         $firstCheck = $false
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Write-Host (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
@@ -243,19 +644,28 @@ try {
         Write-Host ("Next check at {0:HH:mm:ss}. Press C to stop and close." -f (Get-Date).Add($remaining))
         while ($clock.Elapsed -lt $interval) {
             Check-Stop
+            # Finish an in-flight check before showing a modal dialog.
+            if ($control.Settings) {
+                $control.Settings = $false
+                if (Show-WebUISettings) {
+                    $loadedStamp = $null
+                    break
+                }
+            }
             [Threading.Thread]::Sleep(150)
         }
     } while ($true)
 } catch {
     if (!$control.Stop) {
         Show-Failure $_
+        if (!$override -and $session.Rejected) {
+            Write-Host 'Open Settings.bat to correct your sign-in, then restart the monitor.'
+        }
         exit 1
     }
     Write-Host 'Monitoring stopped.'
 } finally {
-    if ($client) { $client.Dispose() }
-    elseif ($handler) { $handler.Dispose() }
-    if ($credential) { $credential.Password.Dispose() }
+    Close-WebUI
     if ($control.Input) { $control.Input.Dispose() }
 }
 exit 0
