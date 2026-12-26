@@ -168,9 +168,10 @@ function Get-ListeningPort {
     return $number
 }
 
-function Sync-Port {
+function Sync-Port($result) {
     Write-Host 'Getting forwarded port from PIA...'
     $port = Get-ForwardedPort
+    $result.Forwarded = $port
     Write-Host "PIA forwarded port: $port"
 
     if ($login -and !$session.SignedIn) { Connect-WebUI }
@@ -181,9 +182,62 @@ function Sync-Port {
         $reply = Invoke-WebUI 'app/setPreferences' @{ json = $json }
         if ($reply.Trim() -notin '', 'Ok.') { throw 'Unexpected Web UI update response. Check the listening port manually.' }
         $current = Get-ListeningPort
-        if ($current -ne $port) { throw "qBittorrent reports $current instead of $port. Check its connection settings." }
     }
-    Write-Host "Verified qBittorrent listening port: $current"
+    $result.Listening = $current
+    if ($current -ne $port) { throw "qBittorrent reports $current instead of $port. Check its connection settings." }
+    if (!$interactive) { Write-Host "Verified qBittorrent listening port: $current" }
+}
+
+function Clear-Report {
+    try { [Console]::Clear() } catch [IO.IOException] { }
+}
+
+function Show-CheckReport([datetime]$Started, [datetime]$Next, $Forwarded, $Listening, $Failure) {
+    # Use the host palette. Legacy console fonts may not contain the check mark.
+    $width = [Math]::Min(60, [Math]::Max(1, [Console]::WindowWidth - 1))
+    $unicode = $env:WT_SESSION -or [Console]::OutputEncoding.CodePage -eq 65001
+    $mark = if ($unicode) { [char]0x2713 } else { '[OK]' }
+    $rule = if ($unicode) { [string][char]0x2500 } else { '-' }
+    $verified = !$Failure -and $Forwarded -and $Listening -eq $Forwarded
+    $color = @{}
+    if ($verified -and [Console]::BackgroundColor -in 'Black','DarkBlue','DarkMagenta','DarkGray') {
+        $color.ForegroundColor = 'Green'
+    }
+
+    Clear-Report
+    if ($verified) {
+        Write-Host "$mark Listening port verified" @color
+    } else {
+        Write-Host 'Listening port not verified'
+        if ($Failure) { Show-Failure $Failure }
+        Write-Host 'Will retry at the next check.'
+    }
+    Write-Host ''
+    $ports = [ordered]@{ 'PIA forwarded port' = $Forwarded; 'qBittorrent listening port' = $Listening }
+    foreach ($label in $ports.Keys) {
+        $value = $ports[$label]
+        if (!$value) { $value = '--' }
+        if ($width -ge 34) {
+            Write-Host $label.PadRight(29) -NoNewline
+        } else {
+            Write-Host $label
+        }
+        Write-Host $value @color
+    }
+    Write-Host ($rule * $width)
+    $lastTime = 'Last check  {0:HH:mm:ss}' -f $Started
+    $nextTime = 'Next check  {0:HH:mm:ss}' -f $Next
+    $secondColumn = if ($width -ge 47) { 27 } else { 0 }
+    if ($secondColumn) { Write-Host $lastTime.PadRight($secondColumn) -NoNewline }
+    else { Write-Host $lastTime }
+    Write-Host $nextTime
+    Write-Host 'Checks every 10 minutes'
+    Write-Host ''
+    if (!$override -and !$control.Input) {
+        if ($secondColumn) { Write-Host '[S] Settings'.PadRight($secondColumn) -NoNewline }
+        else { Write-Host '[S] Settings' }
+    }
+    Write-Host '[C] Stop and close'
 }
 
 function Show-Failure($failure) {
@@ -285,6 +339,33 @@ function Get-WebUISettings {
     }
 }
 
+function Update-SettingsLayout {
+    # Move the existing controls so focus, input and password state survive a resize.
+    $em = $window.FontSize
+    $window.FindName('PortGroup').Width = [Math]::Max(78, 5 * $em)
+    $available = if ($sections.ActualWidth) { $sections.ActualWidth } else { $window.Width - 60 }
+    $stack = $available -lt 46 * $em
+    $grid = [Windows.Controls.Grid]
+    $span = if ($stack) { 3 } else { 1 }
+    $grid::SetColumnSpan($window.FindName('Connection'), $span)
+    $grid::SetRow($signIn, $(if ($stack) { 2 } else { 0 }))
+    $grid::SetColumn($signIn, $(if ($stack) { 0 } else { 2 }))
+    $grid::SetColumnSpan($signIn, $span)
+    $grid::SetRow($divider, [int]$stack)
+    $grid::SetColumn($divider, [int](!$stack))
+    $grid::SetColumnSpan($divider, $span)
+    if ($stack) {
+        $divider.Width = [double]::NaN
+        $divider.Height = 1
+        $divider.Margin = '0,18'
+    } else {
+        $divider.Width = 1
+        $divider.Height = [double]::NaN
+        $divider.Margin = '18,0'
+    }
+    $grid::SetRow($window.FindName('Actions'), [int]($available -lt 27 * $em))
+}
+
 function Update-WindowTheme($window) {
     $key = 'HKEY_CURRENT_USER\Software\Microsoft\'
     $dark = [Microsoft.Win32.Registry]::GetValue($key + 'Windows\CurrentVersion\Themes\Personalize', 'AppsUseLightTheme', 1) -eq 0
@@ -306,10 +387,10 @@ function Update-WindowTheme($window) {
             Edge=$c::WindowTextColor; Text=$c::WindowTextColor; Muted=$c::WindowTextColor
             Accent=$c::HighlightColor; OnAccent=$c::HighlightTextColor; ErrorText=$c::WindowTextColor}
     } elseif ($dark) {
-        $colors = @{Canvas='#202020'; Panel='#2B2B2B'; FieldFill='#373737'; Edge='#454545'
+        $colors = @{Canvas='#202020'; Panel='#2B2B2B'; FieldFill='#373737'; Edge='#858585'
             Text='#FFFFFF'; Muted='#CDCDCD'; Accent='#76B9ED'; OnAccent='#000000'; ErrorText='#FF9999'}
     } else {
-        $colors = @{Canvas='#F3F3F3'; Panel='#FCFCFC'; FieldFill='#FFFFFF'; Edge='#DADADA'
+        $colors = @{Canvas='#FCFCFC'; Panel='#F3F3F3'; FieldFill='#FFFFFF'; Edge='#888888'
             Text='#191919'; Muted='#575757'; Accent='#005A9E'; OnAccent='#FFFFFF'; ErrorText='#B42318'}
     }
     if (!$contrast) {
@@ -328,8 +409,10 @@ function Update-WindowTheme($window) {
     foreach ($name in $colors.Keys) {
         $window.Resources[$name] = [Windows.Media.SolidColorBrush]::new([Windows.Media.Color]$colors[$name])
     }
+    $window.Resources['HintSize'] = 13.0 * $scale
     $window.FontSize = 14 * $scale
     $window.FindName('Heading').FontSize = 24 * $scale
+    if ($window.FindName('Sections')) { Update-SettingsLayout }
     $window.MaxHeight = [Windows.SystemParameters]::WorkArea.Height
     $handle = [Windows.Interop.WindowInteropHelper]::new($window).Handle
     if ($handle -and ('WindowChrome' -as [type])) {
@@ -394,26 +477,20 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="PIA to qB Port settings" WindowStartupLocation="CenterScreen"
-        Width="536" MinWidth="416" SizeToContent="Height" ResizeMode="CanResizeWithGrip"
+        Width="784" MinWidth="360" SizeToContent="Height" ResizeMode="CanResizeWithGrip"
         FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display" Background="{DynamicResource Canvas}"
         Foreground="{DynamicResource Text}">
   <Window.Resources>
-    <Style x:Key="Card" TargetType="Border">
-      <Setter Property="CornerRadius" Value="8"/>
-      <Setter Property="Background" Value="{DynamicResource Panel}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Edge}"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Padding" Value="18,16"/>
-    </Style>
     <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="{DynamicResource HintSize}"/>
       <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
     <Style x:Key="Field" TargetType="Control">
       <Setter Property="Background" Value="{DynamicResource FieldFill}"/>
       <Setter Property="Foreground" Value="{DynamicResource Text}"/>
-      <Setter Property="Padding" Value="6,5"/>
+      <Setter Property="Padding" Value="8,7"/>
       <Setter Property="Margin" Value="0,6,0,0"/>
       <Setter Property="Template">
         <Setter.Value>
@@ -421,9 +498,9 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
             <Border x:Name="Frame" Background="{TemplateBinding Background}"
                     BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="5">
               <Grid>
-                <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                <ScrollViewer x:Name="PART_ContentHost"
                               Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
-                <Border x:Name="Line" VerticalAlignment="Bottom" Height="1" Margin="1,0"
+                <Border x:Name="Line" VerticalAlignment="Bottom" Height="0" Margin="1,0"
                         Background="{DynamicResource Muted}" CornerRadius="1"/>
               </Grid>
             </Border>
@@ -471,62 +548,72 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
     </Style>
   </Window.Resources>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-    <StackPanel Margin="24,22,24,24">
-      <DockPanel Margin="0,0,0,18">
-        <Border Background="{DynamicResource Accent}" Width="40" Height="40" CornerRadius="10" Margin="0,0,13,0">
-          <Path Stroke="{DynamicResource OnAccent}" StrokeThickness="1.7" StrokeStartLineCap="Round"
-                StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"
-                Data="M 1,5 H 5 M 11,5 H 21 M 1,16 H 12 M 18,16 H 21 M 5,5 A 3,3 0 1 1 11,5 A 3,3 0 1 1 5,5 M 12,16 A 3,3 0 1 1 18,16 A 3,3 0 1 1 12,16"/>
-        </Border>
-        <TextBlock x:Name="Heading" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center"
-                   TextWrapping="Wrap" Text="qBittorrent Web UI"/>
-      </DockPanel>
-      <Border Style="{StaticResource Card}">
-        <StackPanel>
-          <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="14"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+    <StackPanel Margin="22,22,22,18">
+      <Grid x:Name="Sections">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel x:Name="Connection">
+          <TextBlock x:Name="Heading" FontSize="24" FontWeight="SemiBold"
+                     TextWrapping="Wrap" Text="qBittorrent Web UI"/>
+          <Grid Margin="0,24,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel>
-              <TextBlock Text="Web UI URL" FontWeight="SemiBold"/>
+              <TextBlock Text="Web UI URL" TextWrapping="Wrap" FontWeight="SemiBold"/>
               <TextBox x:Name="Url" AutomationProperties.Name="Web UI URL" Style="{StaticResource Field}" MaxLength="2048"/>
             </StackPanel>
-            <StackPanel Grid.Column="2">
+            <StackPanel Grid.Column="2" x:Name="PortGroup">
               <TextBlock Text="Port" FontWeight="SemiBold"/>
               <TextBox x:Name="Port" AutomationProperties.Name="Web UI port" Style="{StaticResource Field}"/>
             </StackPanel>
           </Grid>
-          <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0"
+          <TextBlock Style="{StaticResource Hint}" Margin="0,16,0,0"
                      Text="Use the Web UI port here. PIA supplies the listening port."/>
         </StackPanel>
-      </Border>
-      <Border Style="{StaticResource Card}" Margin="0,12,0,0">
-        <StackPanel>
-          <TextBlock FontWeight="SemiBold" Text="Sign-in (optional)"/>
-          <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,14"
-                     Text="Leave both fields blank if qBittorrent allows connections from localhost without signing in."/>
-          <TextBlock Text="Username"/>
+        <Border x:Name="Divider" Grid.Column="1" Background="{DynamicResource Edge}" Margin="18,0" Width="1"/>
+        <StackPanel x:Name="SignIn" Grid.Column="2">
+          <TextBlock FontSize="{Binding FontSize, ElementName=Heading}" FontWeight="SemiBold"
+                     TextWrapping="Wrap" Text="Sign-in (optional)"/>
+          <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,12"
+                     Text="Leave both blank if local access requires no sign-in."/>
+          <TextBlock Text="Username" FontWeight="SemiBold"/>
           <TextBox x:Name="Username" AutomationProperties.Name="Username" Style="{StaticResource Field}"/>
-          <TextBlock Margin="0,12,0,0" Text="Password"/>
+          <TextBlock Text="Password" Margin="0,10,0,0" FontWeight="SemiBold"/>
           <PasswordBox x:Name="Password" AutomationProperties.Name="Password" Style="{StaticResource Field}"/>
-          <DockPanel Margin="0,12,0,0">
-            <Path Stroke="{DynamicResource Muted}" StrokeThickness="1.2" StrokeLineJoin="Round"
-                  Margin="1,3,8,0" VerticalAlignment="Top" Data="M1,6 H13 V14 H1 Z M4,6 V4 A3,3 0 0 1 10,4 V6 M7,9 V11"/>
-            <TextBlock Style="{StaticResource Hint}" Text="Windows encrypts saved settings for your account."/>
-          </DockPanel>
         </StackPanel>
-      </Border>
+      </Grid>
+      <DockPanel Margin="2,18,0,0">
+        <Path Stroke="{DynamicResource Text}" StrokeThickness="1.2" StrokeLineJoin="Round"
+              Margin="1,2,12,0" VerticalAlignment="Top" Data="M1,6 H15 V17 H1 Z M4,6 V4 A4,4 0 0 1 12,4 V6"/>
+        <TextBlock TextWrapping="Wrap" Text="Windows encrypts saved settings for your account."/>
+      </DockPanel>
       <TextBlock x:Name="Notice" Visibility="Collapsed" Margin="0,12,0,0" TextWrapping="Wrap"
                  Foreground="{DynamicResource ErrorText}" AutomationProperties.LiveSetting="Assertive"/>
-      <WrapPanel Margin="0,14,0,0" HorizontalAlignment="Right">
-        <Button x:Name="Reset" Content="_Restore defaults" Background="Transparent" BorderBrush="Transparent"
-                Foreground="{DynamicResource Accent}" Padding="8,7" Margin="0,6,12,0"/>
-        <Button x:Name="Cancel" IsCancel="True" Content="Cancel" MinWidth="94" Margin="0,6,8,0"/>
-        <Button x:Name="Save" IsDefault="True" Content="_Save" FontWeight="SemiBold" MinWidth="94" Margin="0,6,0,0"
-                Background="{DynamicResource Accent}" BorderBrush="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"/>
-      </WrapPanel>
+      <Border Height="1" Background="{DynamicResource Edge}" Margin="0,20,0,10"/>
+      <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Button x:Name="Reset" Background="Transparent" BorderBrush="Transparent" HorizontalAlignment="Left"
+                Foreground="{DynamicResource Accent}" Padding="1,7" Margin="0,6,0,0">
+          <AccessText Text="_Restore defaults" TextDecorations="Underline"/>
+        </Button>
+        <WrapPanel x:Name="Actions" HorizontalAlignment="Right">
+          <Button x:Name="Cancel" IsCancel="True" Content="Cancel" MinWidth="108" Margin="0,6,12,0"/>
+          <Button x:Name="Save" IsDefault="True" Content="_Save" FontWeight="SemiBold" MinWidth="108" Margin="0,6,0,0"
+                  Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"
+                  BorderBrush="{DynamicResource Accent}"/>
+        </WrapPanel>
+      </Grid>
     </StackPanel>
   </ScrollViewer>
 </Window>
 '@)
+    $sections = $window.FindName('Sections')
+    $divider = $window.FindName('Divider')
+    $signIn = $window.FindName('SignIn')
+    $sections.Add_SizeChanged({ Update-SettingsLayout })
     $urlBox = $window.FindName('Url')
     $portBox = $window.FindName('Port')
     $userBox = $window.FindName('Username')
@@ -651,6 +738,7 @@ public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref i
         if ($state.License) { Update-WindowTheme $state.License }
     })
     Update-WindowTheme $window
+    $window.Width = [Math]::Min($window.Width, [Windows.SystemParameters]::WorkArea.Width)
     $timer.Start()
     try { [void]$window.ShowDialog() }
     finally {
@@ -670,6 +758,7 @@ function Close-WebUI {
 $credential = $null
 $client = $null
 $handler = $null
+$oldTitle = $null
 try {
     if ($env:PIA_QB_SETTINGS -eq '1') {
         [void](Show-WebUISettings)
@@ -691,6 +780,13 @@ try {
         $settingsPath = Get-SettingsPath
     }
     Add-Type -AssemblyName System.Net.Http
+    $interactive = !$once -and ![Console]::IsOutputRedirected
+    if ($interactive) {
+        try {
+            $oldTitle = [Console]::Title
+            [Console]::Title = 'PIA to qB Port'
+        } catch [IO.IOException] { }
+    }
     if (!$once) {
         $banner = 'Monitoring every 10 minutes. Press C to stop and close.'
         if ([Console]::IsInputRedirected) { $control.Input = [Console]::OpenStandardInput() }
@@ -699,6 +795,7 @@ try {
 
     $firstCheck = $true
     do {
+        if ($interactive) { Clear-Report }
         # Reopen the connection only when necessary. Never carry a cookie across a settings change.
         if (!$override) { $stamp = [IO.File]::GetLastWriteTimeUtc($settingsPath) }
         if (!$client -or $stamp -ne $loadedStamp) {
@@ -725,25 +822,30 @@ try {
         }
 
         Check-Stop
-        if (!$firstCheck -and ![Console]::IsOutputRedirected) {
-            # Keep the last result visible until the next check actually starts.
-            try { [Console]::Clear() } catch [IO.IOException] { }  # Some hosts cannot clear.
-        }
-        if (!$once -and ($firstCheck -or ![Console]::IsOutputRedirected)) { Write-Host $banner }
+        if (!$once -and ($firstCheck -or $interactive)) { Write-Host $banner }
         $firstCheck = $false
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        Write-Host (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        $started = Get-Date
+        Write-Host ($started.ToString('yyyy-MM-dd HH:mm:ss'))
+        $result = @{ Forwarded = $null; Listening = $null; Failure = $null }
         try {
-            Sync-Port
+            Sync-Port $result
         } catch {
             if ($control.Stop -or $once -or $session.Rejected) { throw }
-            Show-Failure $_
-            Write-Host 'Will retry at the next check.'
+            $result.Failure = $_
+            if (!$interactive) {
+                Show-Failure $_
+                Write-Host 'Will retry at the next check.'
+            }
         }
         if ($once) { break }
 
-        $remaining = $interval - $clock.Elapsed
-        Write-Host ("Next check at {0:HH:mm:ss}. Press C to stop and close." -f (Get-Date).Add($remaining))
+        $next = (Get-Date).Add($interval - $clock.Elapsed)
+        if ($interactive) {
+            Show-CheckReport -Started $started -Next $next @result
+        } else {
+            Write-Host ("Next check at {0:HH:mm:ss}. Press C to stop and close." -f $next)
+        }
         while ($clock.Elapsed -lt $interval) {
             Check-Stop
             # Finish an in-flight check before showing a modal dialog.
@@ -767,6 +869,9 @@ try {
     }
     Write-Host 'Monitoring stopped.'
 } finally {
+    if ($null -ne $oldTitle) {
+        try { [Console]::Title = $oldTitle } catch [IO.IOException] { }
+    }
     Close-WebUI
     if ($control.Input) { $control.Input.Dispose() }
 }

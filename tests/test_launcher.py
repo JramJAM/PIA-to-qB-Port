@@ -287,6 +287,58 @@ Assert-InvalidSettings 'http://localhost:80' '8080' '' $null
         self.assertIn("PIA must return", result)
         self.assertEqual(path.read_bytes(), b"broken settings")
 
+    def test_check_report(self):
+        self.settings_fixture(r"""
+function Clear-Report { $lines.Clear() }
+function Write-Host($text, [switch]$NoNewline, $ForegroundColor) {
+    [void]$lines.Append($text)
+    if (!$NoNewline) { [void]$lines.AppendLine() }
+}
+$lines = [Text.StringBuilder]::new()
+$start = [datetime]'2026-01-01 23:55:06'
+$times = @{Started=$start; Next=$start.AddMinutes(10)}
+$columns = 60
+Show-CheckReport @times -Forwarded 49327 -Listening 49327
+$text = $lines.ToString()
+foreach ($part in 'Listening port verified','PIA forwarded port +49327',
+         'qBittorrent listening port +49327','Last check +23:55:06 +Next check +00:05:06',
+         '\[S\] Settings +\[C\] Stop and close') {
+    if ($text -notmatch $part) { throw "Missing $part in $text" }
+}
+$columns = 30
+$override = $true
+try { throw 'Fixture failure' } catch { Show-CheckReport @times -Forwarded 41111 -Failure $_ }
+$text = $lines.ToString()
+if ($text -match '49327|Listening port verified|\[S\]' -or
+    $text -notmatch 'ERROR: Fixture failure' -or $text -notmatch 'Will retry' -or
+    $text -notmatch '41111' -or $text -notmatch '\[C\] Stop and close') { throw $text }
+foreach ($line in $text.Split([Environment]::NewLine.ToCharArray())) {
+    if ($line.Length -gt $columns) { throw "Wide line: $line" }
+}
+""", replacements=[("[Console]::WindowWidth - 1", "$columns")])
+
+    def test_settings_reflow(self):
+        self.settings_fixture(r"""
+function Inspect-Layout {
+    $body = $window.Content
+    $passwordBox.Password = 'sample'
+    foreach ($sample in @(@(768,14,0), @(368,14,2), @(768,24,2), @(768,14,0))) {
+        $width,$size,$row = $sample
+        $window.FontSize = $size
+        Update-SettingsLayout
+        $body.Measure([Windows.Size]::new($width,1500))
+        $body.Arrange([Windows.Rect]::new(0,0,$width,1500))
+        $body.UpdateLayout()
+        if ([Windows.Controls.Grid]::GetRow($signIn) -ne $row -or
+            $passwordBox.Password -ne 'sample' -or $portBox.ActualWidth -lt 70) {
+            throw "Incorrect layout or lost input at width $width and text size $size"
+        }
+    }
+    $window.Close()
+}
+Show-WebUISettings
+""", dialog="Inspect-Layout")
+
     def test_settings_window(self):
         # Instantiate the real WPF controls and click handlers without opening a desktop window.
         self.settings_fixture("""
