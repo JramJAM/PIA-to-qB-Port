@@ -713,8 +713,12 @@ assert json.loads(input())['Saved']
         launcher = folder / SOURCE.name
         self.assertIn("app", os.listdir(folder))
         app = folder / "app"
-        for name in ("README.md", "LICENSE", "docs/screenshots/settings.png", "monitor.ps1", PLATFORM):
+        for name in ("README.md", "LICENSE", "monitor.ps1", PLATFORM):
             self.assertTrue((app / name).is_file(), name)
+        for name in ("monitor.png", "settings.png", "linux-settings.png"):
+            relative = "docs/screenshots/" + name
+            self.assertIn(f"]({relative})", (app / "README.md").read_text(encoding="utf-8"))
+            self.assertEqual((app / relative).read_bytes(), (SOURCE.parents[1] / relative).read_bytes())
         self.assertEqual((app / "monitor.ps1").read_bytes(), (SUPPORT / "monitor.ps1").read_bytes())
         env, _ = self.prepare([(200, OLD), (200, ""), (200, GOOD)], "48123", False, PIA_QB_ONCE="1")
         if WINDOWS:

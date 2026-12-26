@@ -32,7 +32,8 @@ def build(output, pwsh_home=None):
             shutil.copyfile(ROOT / file, app / file)
         images = app / "docs/screenshots"
         images.mkdir(parents=True)
-        shutil.copyfile(ROOT / "docs/screenshots/settings.png", images / "settings.png")
+        for name in ("monitor.png", "settings.png", "linux-settings.png"):
+            shutil.copyfile(ROOT / "docs/screenshots" / name, images / name)
         src = ROOT / "src"
         shutil.copyfile(src / "app/monitor.ps1", app / "monitor.ps1")
         if windows:
