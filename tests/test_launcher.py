@@ -1,4 +1,4 @@
-"""Offline Windows regression tests. Run with python -B tests/test_launcher.py."""
+"""Offline Windows and Linux regression tests. Run with python -B tests/test_launcher.py."""
 import ctypes
 import json
 import os
@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -13,7 +14,13 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-SOURCE = Path(__file__).resolve().parents[1] / "src" / "PIA to qB Port.bat"
+WINDOWS = os.name == "nt"
+SOURCE = Path(__file__).resolve().parents[1] / "src" / ("PIA to qB Port.bat" if WINDOWS else "PIA to qB Port")
+SUPPORT = SOURCE.parent / "app"
+PLATFORM = "windows.ps1" if WINDOWS else "linux.ps1"
+# Allow cold PowerShell, WPF and compiler startup on busy build machines.
+# The application's PIA and Web UI deadlines remain part of the tests.
+PROCESS_TIMEOUT = 60
 PIA = r"""
 using System;
 using System.IO;
@@ -63,7 +70,6 @@ class WebUI(BaseHTTPRequestHandler):
     do_GET = do_POST = respond
 
 
-@unittest.skipUnless(os.name == "nt", "Windows launcher")
 class Launcher(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -72,35 +78,64 @@ class Launcher(unittest.TestCase):
         cls.root = Path(temp.name)
         cls.script = cls.root / SOURCE.name
         shutil.copyfile(SOURCE, cls.script)
-        cls.system = Path(os.environ["SystemRoot"])
-        stub = cls.root / "Private Internet Access" / "piactl.exe"
-        stub.parent.mkdir()
-        source = cls.root / "fixture.cs"
-        source.write_text(PIA, encoding="ascii")
-        compiler = cls.system / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
-        subprocess.run([compiler, "/nologo", "/out:" + str(stub), source], check=True, cwd=cls.root)
+        cls.support = cls.root / "app"
+        cls.support.mkdir()
+        cls.core = cls.support / "monitor.ps1"
+        cls.platform = cls.support / PLATFORM
+        if WINDOWS:
+            cls.system = Path(os.environ["SystemRoot"])
+            stub = cls.root / "Private Internet Access" / "piactl.exe"
+            stub.parent.mkdir()
+            source = cls.root / "fixture.cs"
+            source.write_text(PIA, encoding="ascii")
+            compiler = cls.system / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
+            subprocess.run([compiler, "/nologo", "/out:" + str(stub), source], check=True, cwd=cls.root)
+        else:
+            # No real piactl or secret-tool can be resolved from this private PATH.
+            cls.script.chmod(0o700)
+            cls.bin = cls.root / "bin"
+            cls.bin.mkdir()
+            for command in ("pwsh", "readlink", "dirname"):
+                path = shutil.which(command)
+                if not path:
+                    raise RuntimeError(f"Missing {command} on PATH")
+                (cls.bin / command).symlink_to(path)
+            for command in ("piactl", "secret-tool"):
+                target = cls.root / command
+                shutil.copyfile(Path(__file__).parent / "fixtures" / command, target)
+                target.chmod(0o700)
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), WebUI)
         cls.addClassCleanup(cls.server.server_close)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.addClassCleanup(cls.server.shutdown)
 
+    def setUp(self):
+        for script in (self.platform, self.core):
+            shutil.copyfile(SUPPORT / script.name, script)
+
+    def command(self, env, launcher):
+        return [env["COMSPEC"], "/d", "/c", launcher.name] if WINDOWS else [launcher]
+
     def prepare(self, replies, output, login, **extra):
         self.server.calls = []
         self.server.replies = list(replies)
-        env = dict(SystemRoot=str(self.system), WINDIR=str(self.system),
-                   COMSPEC=str(self.system / "System32/cmd.exe"),
-                   PATH=str(self.system / "System32"), ProgramFiles=str(self.root),
-                   TEMP=str(self.root), TMP=str(self.root), USERPROFILE=str(self.root),
-                   PIA_QB_WEB_PORT=str(self.server.server_port), PIA_QB_LOGIN="0",
-                   OUTPUT=output, STATUS="0", PORT="9999")
-        env["LOCALAPPDATA"] = str(self.root / "profile")
+        env = dict(PIA_QB_WEB_PORT=str(self.server.server_port), PIA_QB_LOGIN="0",
+                   OUTPUT=output, STATUS="0", PORT="9999", TEMP=str(self.root), TMP=str(self.root))
+        profile = str(self.root / "profile")
+        if WINDOWS:
+            env.update(SystemRoot=str(self.system), WINDIR=str(self.system),
+                       COMSPEC=str(self.system / "System32/cmd.exe"), LOCALAPPDATA=profile,
+                       PATH=str(self.system / "System32"), ProgramFiles=str(self.root), USERPROFILE=str(self.root))
+        else:
+            search = str(self.bin) if "ProgramFiles" in extra else os.pathsep.join(map(str, (self.bin, self.root)))
+            env.update(HOME=str(self.root), XDG_CONFIG_HOME=profile, PATH=search, LANG="C.UTF-8",
+                       POWERSHELL_TELEMETRY_OPTOUT="1", POWERSHELL_UPDATECHECK="Off", TERM="dumb")
         env.update(extra)
         env = {k: v for k, v in env.items() if v is not None}
         launcher = self.script
         if login:
             # Only replace interactive input. Exercise the real login and cookie handling.
             env["PIA_QB_LOGIN"] = "1"
-            launcher = self.root / "prompt fixture.bat"
             prompt = """
 function Read-Host($prompt, [switch]$AsSecureString) {
     Write-Host 'Prompt requested'
@@ -108,14 +143,13 @@ function Read-Host($prompt, [switch]$AsSecureString) {
     return 'sample user'
 }
 """
-            launcher.write_text(self.script.read_text().replace(
-                "\n# PowerShell entry\n", "\n# PowerShell entry\n" + prompt), encoding="ascii")
+            self.core.write_text(prompt + (SUPPORT / self.core.name).read_text(), encoding="ascii")
         return env, launcher
 
     def launch(self, replies=(), output="48123\r\n", success=False, login=False, **extra):
         env, launcher = self.prepare(replies, output, login, PIA_QB_ONCE="1", **extra)
-        proc = subprocess.run([env["COMSPEC"], "/d", "/c", launcher.name], cwd=self.root,
-                              env=env, input=b"\r\n", capture_output=True, timeout=22)
+        proc = subprocess.run(self.command(env, launcher), cwd=self.root,
+                              env=env, input=b"\r\n", capture_output=True, timeout=PROCESS_TIMEOUT)
         result = (proc.stdout + proc.stderr).decode("ascii", errors="replace")
         self.assertEqual(proc.returncode, 0 if success else 1, result)
         self.assertEqual("Verified qBittorrent listening port:" in result, success, result)
@@ -132,18 +166,21 @@ function Read-Host($prompt, [switch]$AsSecureString) {
         self.addCleanup(inputs.unlink, missing_ok=True)
         self.addCleanup(queries.unlink, missing_ok=True)
         if shorten:
-            source = launcher.read_text()
+            source = self.core.read_text()
             self.assertEqual(source.count("[TimeSpan]::FromMinutes(10)"), 1)
-            launcher = self.root / "fast.bat"
-            launcher.write_text(source.replace("[TimeSpan]::FromMinutes(10)",
-                                               "[TimeSpan]::FromSeconds(2)"), encoding="ascii")
-        caller = self.root / "caller.bat"
-        caller.write_text(f'@echo off\ncall "{launcher.name}"\n'
-                          'echo Caller resumed %errorlevel%\n', encoding="ascii")
-        with subprocess.Popen([env["COMSPEC"], "/d", "/c", caller.name], cwd=self.root,
+            self.core.write_text(source.replace("[TimeSpan]::FromMinutes(10)",
+                                                "[TimeSpan]::FromSeconds(2)"), encoding="ascii")
+        if WINDOWS:
+            caller = self.root / "caller.bat"
+            caller.write_text(f'@echo off\ncall "{launcher.name}"\n'
+                              'echo Caller resumed %errorlevel%\n', encoding="ascii")
+            cmd = self.command(env, caller)
+        else:
+            cmd = ["/bin/sh", "-c", '"$0"; echo "Caller resumed $?"', launcher]
+        with subprocess.Popen(cmd, cwd=self.root,
                               env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as proc:
-            deadline = time.monotonic() + 16
+            deadline = time.monotonic() + PROCESS_TIMEOUT
             try:
                 while proc.poll() is None and not ready(queries) and time.monotonic() < deadline:
                     time.sleep(.05)
@@ -162,6 +199,10 @@ function Read-Host($prompt, [switch]$AsSecureString) {
         self.assertIn("Caller resumed 0", text)
         self.assertNotIn("fixture&=+", text)
         pids = queries.read_text().splitlines()
+        if not WINDOWS:
+            for pid in pids:
+                self.assertFalse(Path("/proc", pid).exists(), pid)
+            return text
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.OpenProcess.restype = ctypes.c_void_p
         for pid in pids:
@@ -178,10 +219,10 @@ function Read-Host($prompt, [switch]$AsSecureString) {
     def settings_fixture(self, checks, dialog=None, replacements=()):
         # Run the launcher's definitions only. Pipe the fixture through stdin so
         # neither credentials nor script contents appear in process arguments.
-        source = self.script.read_text(encoding="utf-8-sig")
-        _, start, source = source.partition("\n# PowerShell entry\n")
-        definitions, end, _ = source.partition("\n# Run launcher\n")
-        self.assertTrue(start and end, "Missing launcher section markers")
+        platform = self.platform.read_text().partition("\n# Run launcher\n")[0]
+        definitions, end, _ = self.core.read_text().partition("\n# Run launcher\n")
+        self.assertTrue(end, "Missing launcher section marker")
+        definitions = platform + "\n" + definitions
         if dialog:
             self.assertEqual(definitions.count("[void]$window.ShowDialog()"), 1)
             definitions = definitions.replace("[void]$window.ShowDialog()", dialog)
@@ -191,9 +232,9 @@ function Read-Host($prompt, [switch]$AsSecureString) {
         env, _ = self.prepare([], "", False, FIXTURE_PORT=str(self.server.server_port),
                               PIA_QB_SELF=str(self.script), **self.saved_env)
         profile = self.root / "profile"
-        self.assertEqual(Path(env["LOCALAPPDATA"]), profile)
+        self.assertEqual(Path(env["LOCALAPPDATA" if WINDOWS else "XDG_CONFIG_HOME"]), profile)
         profile.mkdir(exist_ok=True)
-        path = profile / "PIA to qB Port" / "settings.dat"
+        path = profile / "PIA to qB Port" / ("settings.dat" if WINDOWS else "settings.id")
         self.addCleanup(path.unlink, missing_ok=True)
         fixture = """
 $url = 'http://127.0.0.1/qb'
@@ -211,10 +252,10 @@ function Save-FixtureLogin {
         command = """$ErrorActionPreference = 'Stop'
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
 & ([scriptblock]::Create($reader.ReadToEnd()))"""
-        shell = self.system / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        shell = self.system / "System32/WindowsPowerShell/v1.0/powershell.exe" if WINDOWS else "pwsh"
         proc = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", command],
-                              cwd=self.root, env=env, capture_output=True, timeout=15,
-                              creationflags=subprocess.CREATE_NO_WINDOW,
+                              cwd=self.root, env=env, capture_output=True, timeout=PROCESS_TIMEOUT,
+                              creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0,
                               input=(definitions + fixture + checks).encode("utf-8"))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return path
@@ -248,6 +289,8 @@ Assert-InvalidSettings 'http://localhost:80' '8080' '' $null
     def test_saved_login_and_clear(self):
         path = self.settings_fixture("Save-FixtureLogin")
         blob = path.read_bytes()
+        if not WINDOWS:
+            self.assertRegex(blob, b"^[a-f0-9]{32}$")
         for token in ("fixture-user", "fixture&=+"):
             for encoding in ("utf-8", "utf-16le"):
                 self.assertNotIn(token.encode(encoding), blob)
@@ -266,6 +309,8 @@ Assert-InvalidSettings 'http://localhost:80' '8080' '' $null
         self.assertEqual([c[1] for c in self.server.calls], ["/qb" + LOGIN])
 
         self.settings_fixture("Save-WebUISettings (New-WebUISettings $url $port '' $null)")
+        if not WINDOWS:
+            self.assertFalse((self.root / ("fake-keyring-" + blob.decode())).exists())
         self.launch([(200, GOOD)], success=True, **self.saved_env)
         self.assertEqual([c[1] for c in self.server.calls], ["/qb" + GET])
         self.assertNotIn("Cookie", self.server.calls[0][3])
@@ -286,6 +331,53 @@ Assert-InvalidSettings 'http://localhost:80' '8080' '' $null
         result = self.launch(output="Inactive", PIA_QB_WEB_PORT=None, PIA_QB_LOGIN="0")
         self.assertIn("PIA must return", result)
         self.assertEqual(path.read_bytes(), b"broken settings")
+
+    @unittest.skipIf(WINDOWS, "Linux Secret Service")
+    def test_keyring_unavailable(self):
+        path = self.settings_fixture("Save-FixtureLogin")
+        original = path.read_bytes()
+        result = self.launch(output="Inactive", LOCKED="yes", **self.saved_env)
+        self.assertIn("Could not read saved settings", result)
+        self.assertNotIn("private keyring error", result)
+        self.assertNotIn("Getting forwarded port", result)
+        self.settings_fixture("""
+$env:LOCKED = 'yes'
+try { Save-WebUISettings (Get-DefaultSettings) } catch { $failed = $true }
+if (!$failed) { throw 'Save should fail without the desktop keyring' }
+""")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        self.assertFalse(self.server.calls)
+
+    @unittest.skipIf(WINDOWS, "Linux settings shortcut")
+    def test_linux_settings_shortcut(self):
+        shortcut = self.support / "Settings"
+        shutil.copyfile(SUPPORT / "Settings", shortcut)
+        shortcut.chmod(0o700)
+        (self.support / "settings.py").write_text("""
+import json
+import os
+record = json.loads(input())
+assert record['Port'] == 8080 and not record['Password']
+record.update(Port='0')
+print(json.dumps(record), flush=True)
+response = json.loads(input())
+assert not response['Saved'] and '65535' in response['Notice']
+record.update(Port=os.environ['FIXTURE_PORT'], Username='sample', Password='2020-12-31T14:21:33Z')
+print(json.dumps(record), flush=True)
+assert json.loads(input())['Saved']
+""")
+        env, _ = self.prepare([], "Inactive", False, PIA_QB_ONCE="1",
+                              FIXTURE_PORT=str(self.server.server_port), **self.saved_env)
+        path = self.root / "profile/PIA to qB Port/settings.id"
+        self.addCleanup(path.unlink, missing_ok=True)
+        proc = subprocess.run([shortcut], cwd=self.root, env=env, capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn(b"Getting forwarded port", proc.stdout)
+        self.assertFalse(self.server.calls)
+        self.assertTrue(path.exists())
+        self.launch([(200, "Ok."), (200, GOOD)], success=True, **self.saved_env)
+        self.assertEqual(self.server.calls[0][2]["password"], ["2020-12-31T14:21:33Z"])
 
     def test_check_report(self):
         self.settings_fixture(r"""
@@ -317,6 +409,7 @@ foreach ($line in $text.Split([Environment]::NewLine.ToCharArray())) {
 }
 """, replacements=[("[Console]::WindowWidth - 1", "$columns")])
 
+    @unittest.skipUnless(WINDOWS, "Windows WPF")
     def test_settings_reflow(self):
         self.settings_fixture(r"""
 function Inspect-Layout {
@@ -339,6 +432,7 @@ function Inspect-Layout {
 Show-WebUISettings
 """, dialog="Inspect-Layout")
 
+    @unittest.skipUnless(WINDOWS, "Windows WPF")
     def test_settings_window(self):
         # Instantiate the real WPF controls and click handlers without opening a desktop window.
         self.settings_fixture("""
@@ -388,6 +482,7 @@ if ($restored.Credential -or $restored.Base.AbsoluteUri -ne 'http://127.0.0.1:80
 }
 """, dialog="Exercise-Dialog")
 
+    @unittest.skipUnless(WINDOWS, "Windows WPF")
     def test_settings_pointer(self):
         # Raise routed events on the real WPF window. Substitute only physical input,
         # capture and the nested modal call so the fixture never takes desktop focus.
@@ -475,6 +570,7 @@ Show-WebUISettings
             ("Show-LicenseWindow $window", "$sample.Opens++"),
         ])
 
+    @unittest.skipUnless(WINDOWS, "Windows WPF")
     def test_license_window(self):
         license_file = SOURCE.parents[1] / "LICENSE"
         for folder in ("src", "app"):
@@ -518,17 +614,16 @@ Show-WebUISettings
         self.assertFalse(path.exists())
         self.assertFalse(self.server.calls)
 
+    @unittest.skipUnless(WINDOWS, "Windows WPF")
     def test_settings_shortcut(self):
         env, _ = self.prepare([], "Inactive", False, PIA_QB_ONCE="1", **self.saved_env)
         shortcut = self.root / "Settings.bat"
         shutil.copyfile(SOURCE.with_name(shortcut.name), shortcut)
-        original = self.script.read_bytes()
-        self.addCleanup(self.script.write_bytes, original)
         # Stand in for the human closing the dialog and verify no PIA check follows.
-        self.script.write_bytes(original.replace(b"[void]$window.ShowDialog()",
+        self.platform.write_bytes(self.platform.read_bytes().replace(b"[void]$window.ShowDialog()",
                                                  b"Write-Host 'Settings opened'; $window.Close()"))
         proc = subprocess.run([env["COMSPEC"], "/d", "/c", shortcut.name], cwd=self.root,
-                              env=env, input=b"\r\n", capture_output=True, timeout=15)
+                              env=env, input=b"\r\n", capture_output=True, timeout=PROCESS_TIMEOUT)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn(b"Settings opened", proc.stdout)
         self.assertNotIn(b"Getting forwarded port", proc.stdout)
@@ -536,17 +631,24 @@ Show-WebUISettings
 
     def test_monitor_settings_change(self):
         self.settings_fixture("Save-FixtureLogin")
-        original = self.script.read_bytes()
-        self.addCleanup(self.script.write_bytes, original)
         # Queue the dialog during the first check. Save a different path without sign-in.
-        source = self.script.read_text()
-        source = source.replace("Settings = $false; Input", "Settings = $true; Input")
-        source = source.replace("[void]$window.ShowDialog()", """
-            $urlBox.Text = 'http://127.0.0.1/changed'
-            $userBox.Clear()
-            $window.FindName('Save').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-        """)
-        self.script.write_text(source, encoding="ascii")
+        self.core.write_text(self.core.read_text().replace("Settings = $false; Input", "Settings = $true; Input"))
+        if WINDOWS:
+            source = self.platform.read_text().replace("[void]$window.ShowDialog()", """
+                $urlBox.Text = 'http://127.0.0.1/changed'
+                $userBox.Clear()
+                $window.FindName('Save').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+            """)
+            self.platform.write_text(source, encoding="ascii")
+        else:
+            (self.support / "settings.py").write_text("""
+import json
+record = json.loads(input())
+assert record['Username'].startswith('fixture-user')
+record.update(Url='http://127.0.0.1/changed', Username='', Password='')
+print(json.dumps(record), flush=True)
+assert json.loads(input())['Saved']
+""")
         self.monitor(["48123"], [(200, "Ok."), (200, GOOD), (200, GOOD)],
                      lambda _: len(self.server.calls) >= 3, shorten=False, **self.saved_env)
         self.assertEqual([c[1] for c in self.server.calls], ["/qb" + LOGIN, "/qb" + GET, "/changed" + GET])
@@ -596,6 +698,39 @@ Show-WebUISettings
             self.assertNotIn("Cookie", headers)
         self.launch([(200, GOOD)], success=True)
         self.assertEqual(len(self.server.calls), 1)
+
+    def test_distribution(self):
+        # Launch the intact build from a different working directory.
+        external = os.environ.get("PIA_QB_TEST_DIST")
+        if external:
+            folder = Path(external).resolve()
+        else:
+            destination = self.root / "standalone"
+            builder = SOURCE.parents[1] / "scripts/build.py"
+            subprocess.run([sys.executable, "-B", builder, "--output", destination],
+                           check=True, stdout=subprocess.PIPE, cwd=self.root)
+            folder = destination / "PIA to qB Port"
+        launcher = folder / SOURCE.name
+        self.assertIn("app", os.listdir(folder))
+        app = folder / "app"
+        for name in ("README.md", "LICENSE", "docs/screenshots/settings.png", "monitor.ps1", PLATFORM):
+            self.assertTrue((app / name).is_file(), name)
+        self.assertEqual((app / "monitor.ps1").read_bytes(), (SUPPORT / "monitor.ps1").read_bytes())
+        env, _ = self.prepare([(200, OLD), (200, ""), (200, GOOD)], "48123", False, PIA_QB_ONCE="1")
+        if WINDOWS:
+            self.assertIn(b"%~dp0..\\PIA to qB Port.bat", (app / "Settings.bat").read_bytes())
+            caller = self.root / "standalone.bat"
+            caller.write_text('@echo off\n"%TEST_LAUNCHER%"\n', encoding="ascii")
+            env["TEST_LAUNCHER"] = str(launcher)
+            command = self.command(env, caller)
+        else:
+            self.assertTrue(os.access(app / "Settings", os.X_OK))
+            self.assertTrue((app / "settings.py").is_file())
+            command = [launcher]
+        proc = subprocess.run(command, cwd=self.root, env=env, input=b"\r\n", capture_output=True, timeout=45)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(b"Verified qBittorrent listening port: 48123", proc.stdout)
+        self.assertEqual([call[1] for call in self.server.calls], [GET, SET, GET])
 
     def test_boundaries(self):
         for port in [1, 65535]:

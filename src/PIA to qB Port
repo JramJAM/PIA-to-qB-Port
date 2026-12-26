@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+app=$(dirname -- "$(readlink -f -- "$0")")/app
+if [ -x "$app/pwsh/pwsh" ]; then
+    shell="$app/pwsh/pwsh"
+elif command -v pwsh >/dev/null 2>&1; then
+    shell=pwsh
+else
+    echo 'Install PowerShell 7.5 or later for Linux (pwsh) to run PIA to qB Port.' >&2
+    exit 1
+fi
+export POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off
+exec "$shell" -NoLogo -NoProfile -File "$app/linux.ps1"

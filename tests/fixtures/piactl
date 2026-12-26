@@ -1,0 +1,23 @@
+#!/usr/bin/python3
+"""Offline Linux equivalent of the Windows piactl fixture."""
+import os
+from pathlib import Path
+import sys
+import time
+
+if sys.argv[1:] != ["get", "portforward"]:
+    sys.exit(2)
+if Path("ports.txt").exists():
+    ports = Path("ports.txt").read_text().splitlines()
+    log = Path("queries.txt")
+    index = len(log.read_text().splitlines()) if log.exists() else 0
+    with log.open("a") as output:
+        print(os.getpid(), file=output)
+    if ports[0] == "stall":
+        time.sleep(30)
+    print(ports[min(index, len(ports) - 1)])
+else:
+    if os.environ.get("STALL") == "yes":
+        time.sleep(30)
+    sys.stdout.write(os.environ["OUTPUT"])
+    sys.exit(int(os.environ["STATUS"]))

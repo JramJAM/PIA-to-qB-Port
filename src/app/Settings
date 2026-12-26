@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export PIA_QB_SETTINGS=1
+exec "$(dirname -- "$(readlink -f -- "$0")")/../PIA to qB Port"
