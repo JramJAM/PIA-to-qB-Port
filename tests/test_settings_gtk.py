@@ -144,6 +144,36 @@ class SettingsTests(unittest.TestCase):
             self.window._released(gesture, 1, 0, 0)
         self.assertIn("Could not read LICENSE", self.window.notice.get_text())
 
+    def test_decorated_window_input(self):
+        # A client-side header can win GTK's pick at the exact shared edge.
+        # Exercise the installed window controller with a real, allocated header.
+        window = settings.SettingsWindow(self.initial, self.reader, self.writer, GLib.MainLoop())
+        self.addCleanup(window.destroy)
+        window.set_titlebar(Gtk.HeaderBar())
+        window.present()
+        Gtk.test_widget_wait_for_draw(window)
+        valid, bounds = window.get_child().compute_bounds(window)
+        self.assertTrue(valid)
+        left, top = bounds.get_x(), bounds.get_y()
+        self.assertGreater(top, 0)
+        click = next((c for c in window.observe_controllers()
+                      if isinstance(c, Gtk.GestureClick) and c.get_button() == Gdk.BUTTON_PRIMARY
+                      and c.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE), None)
+        self.assertIsNotNone(click, "Capture presses before GTK routes them to the header")
+        with patch.object(click, "get_current_event_state", return_value=Gdk.ModifierType.SHIFT_MASK), \
+                patch.object(click, "set_state"):
+            for x in range(9):
+                for y in range(-1, 9):
+                    with self.subTest(x=x, y=y):
+                        click.emit("pressed", 1, left + x, top + y)
+                        self.assertEqual(window.press is not None, x < 8 and 0 <= y < 8)
+                        window._cancel_press()
+            click.emit("pressed", 1, left, top)
+            click.emit("released", 1, left, top)
+            self.assertIsNotNone(window.dialog)
+            window.dialog.close()
+            self.assertIsNone(window.dialog)
+
     def test_invalid_protocol_and_display_fail_privately(self):
         command = [sys.executable, "-I", "-B", settings.__file__]
         for env, message in [(os.environ, b"invalid sample input\n"),

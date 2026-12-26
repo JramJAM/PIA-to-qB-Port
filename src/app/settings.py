@@ -88,19 +88,21 @@ class SettingsWindow(Gtk.Window):
                 raise ValueError
             entry.set_text(value)
 
-        # Keep the gesture relative to the unscrolled client area below the title bar.
         root = stack(0)
         self.set_child(root)
+        # GTK can pick the header bar on the shared edge with the content.
+        # Capture on their common ancestor and claim only matching presses.
         click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
         click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         click.connect("pressed", self._pressed)
         click.connect("released", self._released)
         click.connect("cancel", self._cancel_press)
-        root.add_controller(click)
+        self.add_controller(click)
         motion = Gtk.EventControllerMotion()
+        motion.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         motion.connect("motion", self._motion)
         motion.connect("leave", self._cancel_press)
-        root.add_controller(motion)
+        self.add_controller(motion)
         self.connect("notify::is-active", self._cancel_press)
         self.keys.connect("key-released", self._cancel_press)
 
@@ -222,8 +224,14 @@ class SettingsWindow(Gtk.Window):
             self._finish(True)
             return GLib.SOURCE_REMOVE
 
-    @staticmethod
-    def _corner(controller, x, y):
+    def _corner(self, controller, x, y):
+        # Controller positions and the unscrolled child bounds are both in
+        # window logical units, including any client-side decorations.
+        valid, bounds = self.get_child().compute_bounds(self)
+        if not valid:
+            return False
+        x -= bounds.get_x()
+        y -= bounds.get_y()
         state = controller.get_current_event_state()
         ignored = Gdk.ModifierType.LOCK_MASK | Gdk.ModifierType.BUTTON1_MASK
         return (0 <= x < 8 and 0 <= y < 8 and
