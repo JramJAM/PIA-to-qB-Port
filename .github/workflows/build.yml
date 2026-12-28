@@ -72,11 +72,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          checkout=$(gh api repos/actions/checkout/releases/latest --jq .tag_name)
+          commit=$(gh api "repos/actions/checkout/commits/$checkout" --jq .sha)
           latest=$(gh api repos/PowerShell/PowerShell/releases --jq '[.[] | select(.prerelease == false and (.tag_name | startswith("v7.6.")))][0].tag_name')
           lint=$(gh api repos/rhysd/actionlint/releases/latest --jq .tag_name)
-          echo "Latest PowerShell LTS patch $latest and actionlint $lint"
-          grep -Fx "version=${latest#v}" scripts/runtime.sh
-          grep -F "/download/$lint/" scripts/check.sh
+          echo "Latest checkout $checkout ($commit), PowerShell 7.6 patch $latest and actionlint $lint" | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          if grep -E '^[ ]+- uses: actions/checkout@' .github/workflows/build.yml | grep -Fv "actions/checkout@$commit #"; then
+            echo "::warning::Review checkout $checkout at $commit"
+            status=1
+          fi
+          grep -Fx "version=${latest#v}" scripts/runtime.sh || status=1
+          grep -F "/download/$lint/" scripts/check.sh || status=1
+          exit "$status"
 
   publish:
     needs: verify
