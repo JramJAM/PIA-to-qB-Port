@@ -1,0 +1,112 @@
+name: Portable builds
+on:
+  push:
+    branches: [main]
+    tags: ['[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 8 * * 2'
+
+permissions:
+  contents: read
+
+env:
+  POWERSHELL_TELEMETRY_OPTOUT: '1'
+  POWERSHELL_UPDATECHECK: 'Off'
+  BUILD_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || 'dev' }}
+
+jobs:
+  verify:
+    if: >-
+      github.repository_id == '1507578875' &&
+      github.event.repository.visibility == 'public' &&
+      toJSON(github.event.repository.private) == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            runner: windows-2025
+          - platform: Linux
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    outputs:
+      Windows: ${{ steps.package.outputs.Windows }}
+      Linux: ${{ steps.package.outputs.Linux }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check workflows, security, syntax and GTK on Wayland
+        if: runner.os == 'Linux'
+        run: bash scripts/check.sh
+      - name: Package and extract outside the checkout
+        id: package
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          if [[ "$PLATFORM" == Linux ]]; then
+            source scripts/runtime.sh
+            python3 -B scripts/package.py Linux --tag "$BUILD_TAG" --runtime "$runtime" > sums
+            mkdir "$RUNNER_TEMP/extracted"
+            tar -xzf dist/packages/*.tar.gz -C "$RUNNER_TEMP/extracted"
+            test -x "$RUNNER_TEMP/extracted/PIA to qB Port/app/pwsh/pwsh"
+          else
+            python -B scripts/package.py Windows --tag "$BUILD_TAG" > sums
+            python -m zipfile -e dist/packages/*.zip "$RUNNER_TEMP/extracted"
+          fi
+          echo "$PLATFORM=$(cut -d' ' -f1 sums)" >> "$GITHUB_OUTPUT"
+          cat sums >> "$GITHUB_STEP_SUMMARY"
+      - name: Test extracted package and source with synthetic services
+        shell: pwsh
+        run: |
+          $env:PIA_QB_TEST_DIST = Join-Path $env:RUNNER_TEMP 'extracted/PIA to qB Port'
+          python -B tests/test_launcher.py -v
+      - name: Check pinned tools for updates
+        if: github.event_name == 'schedule' && runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api repos/PowerShell/PowerShell/releases --jq '[.[] | select(.prerelease == false and (.tag_name | startswith("v7.6.")))][0].tag_name')
+          lint=$(gh api repos/rhysd/actionlint/releases/latest --jq .tag_name)
+          echo "Latest PowerShell LTS patch $latest and actionlint $lint"
+          grep -Fx "version=${latest#v}" scripts/runtime.sh
+          grep -F "/download/$lint/" scripts/check.sh
+
+  publish:
+    needs: verify
+    if: >-
+      github.repository_id == '1507578875' &&
+      github.event.repository.visibility == 'public' &&
+      toJSON(github.event.repository.private) == 'false' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reproduce both tested archives
+        env:
+          WINDOWS_SHA: ${{ needs.verify.outputs.Windows }}
+          LINUX_SHA: ${{ needs.verify.outputs.Linux }}
+        run: |
+          source scripts/runtime.sh
+          python3 -B scripts/package.py Linux --tag "$BUILD_TAG" --runtime "$runtime"
+          python3 -B scripts/package.py Windows --tag "$BUILD_TAG"
+          cd dist/packages
+          printf '%s  %s\n' "$WINDOWS_SHA" "PIA to qB Port-Windows-$BUILD_TAG.zip" "$LINUX_SHA" "PIA to qB Port-Linux-$BUILD_TAG.tar.gz" > SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+      - name: Verify draft and published downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish.sh

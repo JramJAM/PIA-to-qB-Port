@@ -10,8 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "PIA to qB Port"
 
 
-def build(output, pwsh_home=None):
-    windows = os.name == "nt"
+def build(output, pwsh_home=None, *, windows=None):
+    if windows is None:
+        windows = os.name == "nt"
     if not windows and not sys.platform.startswith("linux"):
         raise SystemExit("Run this on Windows or Linux.")
     if pwsh_home:

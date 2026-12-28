@@ -6,3 +6,6 @@
 "src/PIA to qB Port" text eol=lf
 src/app/Settings text eol=lf
 tests/fixtures/* text eol=lf
+README.md text eol=lf
+LICENSE text eol=lf
+*.yml text eol=lf

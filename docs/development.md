@@ -62,3 +62,13 @@ Use Python 3.9 or later. Run `python -B tests/test_launcher.py` on Windows with 
 The suite launches a staged build outside the checkout. To exercise a specific build, set `PIA_QB_TEST_DIST` to the absolute path of its main folder, then run the same test command with `Launcher.test_distribution` appended.
 
 On a Linux desktop, run `GDK_BACKEND=wayland python3 -I -B tests/test_settings_gtk.py` to check the settings window and confirm a native Wayland surface. These tests open and close the window programmatically with synthetic data. They do not use the desktop keyring.
+
+## GitHub Actions
+
+**Portable builds** runs for pull requests to main, pushes to main, new date tags, weekly maintenance and manual runs. Each job requires this repository's numeric ID, explicit public visibility and a false private flag. A missing field skips the job. Only standard Windows and Ubuntu runners are used. No Actions cache or artifact uploads are configured.
+
+Use **Actions → Portable builds → Run workflow** for a development build. Both runners extract and test their packages outside the checkout and report SHA-256 hashes. The files expire with the runners. For a local ZIP, run `python -B scripts/package.py Windows`. For a Linux archive, run `python3 -B scripts/package.py Linux --runtime /path/to/clean/runtime` on Linux. Use the exact x64 PowerShell archive and SHA-256 in `scripts/runtime.sh`. The output goes in `dist/packages`. Choose an empty output folder for each build.
+
+Dependabot checks action pins weekly. The scheduled run also flags newer PowerShell 7.6 patches and actionlint releases. Review the upstream release and update the version and SHA-256 together. The Linux checks include headless Weston, ShellCheck, actionlint, high-severity Bandit checks and a limited scan for common credential formats. Review new screenshots and release contents for private data before tagging.
+
+Only an explicitly requested release should create a new YYYYMMDD tag at the reviewed main tip. The release job rebuilds both packages, checks their hashes against the native jobs, verifies draft downloads, publishes and checks downloads again. GitHub uses periods in place of spaces in asset names. Existing releases, drafts, moved tags and mismatched revisions require review. A failed final download check can leave an already published release visible. Manual builds never publish.
