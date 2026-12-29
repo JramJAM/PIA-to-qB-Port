@@ -1,0 +1,232 @@
+# Offline, offscreen WPF integration checks. Run with Windows PowerShell 5.1 -STA.
+param([switch]$Capture)
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$distribution = if ($env:PIA_QB_TEST_DIST) { $env:PIA_QB_TEST_DIST } else { Join-Path $projectRoot 'src' }
+$appFolder = Join-Path $distribution 'app'
+$captures = Join-Path $projectRoot 'build\windows-captures'
+$originalLocal = $env:LOCALAPPDATA
+$originalLauncher = $env:PIA_QB_SELF
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('pia-picker-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($fixture)
+
+function Test-Condition($value, $message) {
+    if (!$value) { throw $message }
+}
+
+function Invoke-Click($button) {
+    $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+}
+
+function Send-Key($target, $key) {
+    $eventArgs = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,
+        [Windows.PresentationSource]::FromVisual($target), 0, $key)
+    $eventArgs.RoutedEvent = [Windows.Input.Keyboard]::PreviewKeyDownEvent
+    $target.RaiseEvent($eventArgs)
+    Test-Condition $eventArgs.Handled "Unhandled $key"
+}
+
+function Invoke-Dialog($owner, $open, $inspect) {
+    # ShowDialog runs a nested dispatcher. Always close the owned window even if a check fails.
+    $result = @{ Failure = $null; Ran = $false }
+    [void]$owner.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::ApplicationIdle, [Action]{
+        $result.Ran = $true
+        $child = $owner.OwnedWindows[0]
+        try { & $inspect $child }
+        catch { $result.Failure = $_ }
+        finally { if ($child.IsVisible) { $child.Close() } }
+    })
+    Invoke-Click $open
+    if ($result.Failure) { throw $result.Failure }
+    Test-Condition $result.Ran 'Dialog did not open'
+}
+
+function Wait-Layout($target) {
+    $frame = [Windows.Threading.DispatcherFrame]::new()
+    $wait = [Windows.Threading.DispatcherTimer]::new()
+    $wait.Interval = [TimeSpan]::FromMilliseconds(360)
+    $wait.Add_Tick({ $wait.Stop(); $frame.Continue = $false })
+    $wait.Start()
+    [Windows.Threading.Dispatcher]::PushFrame($frame)
+    $target.UpdateLayout()
+}
+
+function Save-Capture($target, $name) {
+    if (!$Capture) { return }
+    if ([Windows.SystemParameters]::HighContrast) { throw 'Captures require normal contrast' }
+    [void][IO.Directory]::CreateDirectory($captures)
+    Wait-Layout $target
+    $root = $target.Content
+    $image = [Windows.Media.Imaging.RenderTargetBitmap]::new([Math]::Ceiling($root.ActualWidth),
+        [Math]::Ceiling($root.ActualHeight), 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+    $image.Render($root)
+    $png = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+    $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($image))
+    $file = [IO.File]::Create((Join-Path $captures "$name.png"))
+    try { $png.Save($file) } finally { $file.Dispose() }
+}
+
+function Inspect-Settings {
+    $window.WindowStartupLocation = 'Manual'
+    $window.Left = -8000
+    $window.Top = 0
+    $window.ShowInTaskbar = $false
+    $window.ShowActivated = $false
+    $window.Show()
+    try {
+        $library = $appearance.Library
+        $open = $window.FindName('PaletteButton')
+        $toggle = $window.FindName('AppearanceButton')
+        Test-Condition ([Windows.Automation.AutomationProperties]::GetName($open) -eq 'Color themes') 'Palette button'
+        if ($reopen) {
+            Test-Condition ($library.Themes.Length -eq 25 -and !$library.Selected) 'Removal did not persist'
+            # Exercise a pair whose preview changes alphabetical position.
+            # A deliberately monochrome variant must not hide the reset control.
+            $bundle = [IO.File]::ReadAllText((Join-Path $appFolder 'assets\JAM Themes.json')) | ConvertFrom-Json
+            $light, $dark = $bundle.themes[0..1]
+            $light.name = 'AAA'
+            $dark.name = 'ZZZ'
+            $light.id = $dark.pairedThemeId = 'sample-light'
+            $dark.id = $light.pairedThemeId = 'sample-dark'
+            foreach ($key in 's1','s2','s3','s4','s5') { $dark.swatches.$key = '#101010' }
+            $sample = Join-Path $fixture 'custom.json'
+            [IO.File]::WriteAllText($sample, (ConvertTo-Json @{ themes = @($light,$dark) } -Depth 10))
+            Test-Condition ($library.Import($sample) -like 'Added 2*') 'Add custom pair'
+            Invoke-Dialog $window $open {
+                param($picker)
+                $cards = $picker.FindName('Choices').Children
+                $first = if ($appearance.Dark) { 14 } else { 1 }
+                $custom = $cards[$first]
+                Invoke-Click $custom.FindName('Switch')
+                Test-Condition ($cards[15 - $first] -eq $custom -and !$library.Selected) 'Renamed preview order'
+                if ($custom.DataContext.Mode -ne 'Dark') { Invoke-Click $custom.FindName('Switch') }
+                Invoke-Click $custom.FindName('Option')
+                Wait-Layout $picker
+                Test-Condition ($library.Selected.Id -eq 'sample-dark') 'Apply custom theme'
+                Test-Condition ($picker.Background.ToString() -ne $picker.Foreground.ToString()) 'Unreadable reset'
+                Send-Key $picker Escape
+            }
+            return
+        }
+        Test-Condition ($library.Themes.Length -eq 26 -and !$library.Selected -and $library.Mode -eq 'System') 'Defaults'
+        $urlBox.Text = 'http://127.0.0.1'
+        $portBox.Text = '8080'
+        Invoke-Dialog $window $open {
+            param($picker)
+            $grid = $picker.FindName('Choices')
+            $cards = $grid.Children
+            Test-Condition ($cards.Count -eq 14 -and $cards[0].FindName('Option').IsChecked) 'Expected System Default and 13 pairs'
+            Test-Condition ($cards[1].DataContext.Name -eq 'Apple' -and $cards[13].DataContext.Name -eq 'Vanilla') 'Card order'
+            $apple = $cards[1]
+            $preview = $apple.FindName('Switch')
+            $apply = $apple.FindName('Option')
+            Test-Condition ($preview.IsVisible -and $preview.Focusable -and $apply.Focusable) 'Preview keyboard focus'
+            $before = $apple.DataContext.Mode
+            Invoke-Click $preview
+            Test-Condition ($before -ne $apple.DataContext.Mode -and !$library.Selected) 'Preview applied'
+            if ($apple.DataContext.Mode -ne 'Dark') { Invoke-Click $preview }
+            Send-Key $apply Enter
+            Wait-Layout $picker
+            Test-Condition ($library.Selected.Dark -and $apply.IsChecked) 'Apply Apple Dark'
+            if (![Windows.SystemParameters]::HighContrast) {
+                $expected = '#FF' + $library.Selected.Color('appBackground').Substring(1)
+                Test-Condition ($window.Background.ToString() -eq $expected -and $picker.Background.ToString() -eq $expected) 'Window colors'
+                Test-Condition ($window.FindName('Scrim').Opacity -eq $library.Selected.ScrimOpacity) 'Dialog dimming'
+                Test-Condition ($cards[2].DataContext.Mode -eq 'Dark') 'Peer preview did not follow mode'
+                Save-Capture $picker 'picker'
+            }
+            Invoke-Click $preview
+            Test-Condition (!$apply.IsChecked -and $library.Selected.Dark -and $picker.FindName('Selection').Text.Contains('Apple (Dark)')) 'Incorrect preview check'
+            foreach ($width in 380,745,1056) {
+                $picker.Width = $width
+                $picker.UpdateLayout()
+                $viewport = $picker.FindName('Viewport')
+                $columns = [Math]::Max(1,[Math]::Min(3,[int][Math]::Floor($viewport.ViewportWidth*14/$picker.FontSize/300)))
+                Test-Condition ($grid.ColumnDefinitions.Count -eq $columns -and [Windows.Controls.Grid]::GetColumnSpan($cards[0]) -eq $columns) "Reflow $width"
+            }
+            Send-Key $picker Escape
+        }
+        Save-Capture $window 'settings'
+        $userBox.Text = 'example'
+        $passwordBox.Password = 'fixture'
+        Test-Condition ([Windows.Automation.AutomationProperties]::GetHelpText($toggle).Contains('Apple (Light)')) 'Toggle instructions'
+        Invoke-Click $toggle
+        Test-Condition ($library.Selected.Name -eq 'Apple' -and !$library.Selected.Dark) 'Toggle linked pair'
+        Invoke-Click $toggle
+        $right = [Windows.Input.MouseButtonEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0, 'Right')
+        $right.RoutedEvent = [Windows.UIElement]::PreviewMouseRightButtonDownEvent
+        $toggle.RaiseEvent($right)
+        Test-Condition ($right.Handled -and !$library.Selected -and $library.Mode -eq 'System') 'Right click reset'
+        Invoke-Click $toggle
+        Test-Condition ($library.Mode -ne 'System') 'Manual switch'
+        $library.Switch('Dark')
+        $appearance.Refresh()
+        Invoke-Dialog $window $open {
+            param($picker)
+            $cards = $picker.FindName('Choices').Children
+            $system = $cards[0].FindName('Option')
+            Test-Condition (!$system.IsChecked) 'Manual mode marked System'
+            Send-Key $system End
+            Test-Condition ($library.Selected.Name -eq 'Vanilla') 'End'
+            Send-Key $cards[13].FindName('Option') Home
+            Test-Condition ($system.IsChecked -and !$library.Selected) 'Home'
+            Send-Key $system Down
+            Test-Condition ($library.Selected.Name -eq 'Apple') 'Down'
+            $apple = $cards[1]
+            if ($apple.DataContext.Mode -ne 'Dark') { Invoke-Click $apple.FindName('Switch') }
+            Invoke-Click $apple.FindName('Option')
+            $selected = $library.Selected.Id
+            $reloaded = [Pia.PaletteLibrary]::new($profileFolder, (Join-Path $appFolder 'assets\JAM Themes.json'))
+            Test-Condition ($reloaded.Selected.Id -eq $selected) 'Saved selection'
+            Invoke-Dialog $picker $picker.FindName('Manage') {
+                param($manager)
+                $rows = $manager.FindName('Rows')
+                Test-Condition ($rows.Children.Count -eq 26) 'Manager variants'
+                Save-Capture $manager 'manager'
+                $row = $rows.Children[3]
+                Invoke-Click $row.FindName('Export')
+                foreach ($name in 'Single','Together','Split') {
+                    Test-Condition $manager.FindName($name).IsVisible "Missing $name export"
+                }
+                Send-Key $manager Escape
+                Invoke-Click $row.FindName('Request')
+                Test-Condition (!$rows.IsEnabled -and $manager.FindName('Prompt').Text.Contains('System Default')) 'Removal confirmation'
+                Send-Key $manager Escape
+                Test-Condition ($rows.IsEnabled -and $library.Themes.Length -eq 26) 'Cancel removal'
+                Invoke-Click $row.FindName('Request')
+                Invoke-Click $manager.FindName('Remove')
+                Test-Condition (!$library.Selected -and $rows.Children.Count -eq 25) 'Remove active'
+                Invoke-Click $manager.FindName('Dismiss')
+            }
+            Wait-Layout $picker
+            Test-Condition (!$cards[1].FindName('Switch').IsVisible -and $system.IsChecked) 'Unpaired card'
+            Invoke-Click $cards[1].FindName('Option')
+            Test-Condition ($library.SelectionLabel -eq 'Apple') 'Unpaired label'
+            Invoke-Click $picker.FindName('Done')
+        }
+        Invoke-Click $toggle
+        Test-Condition (!$library.Selected -and $library.Mode -ne 'System') 'Unpaired toggle'
+        $toggle.RaiseEvent($right)
+        Test-Condition ($passwordBox.Password -eq 'fixture' -and $userBox.Text -eq 'example' -and !(Test-Path -LiteralPath (Get-SettingsPath))) 'Connection changed'
+    } finally { $window.Close() }
+}
+
+try {
+    $env:LOCALAPPDATA = $fixture
+    $env:PIA_QB_SELF = Join-Path $distribution 'PIA to qB Port.bat'
+    $platformSource = [IO.File]::ReadAllText((Join-Path $appFolder 'windows.ps1'))
+    $core = [IO.File]::ReadAllText((Join-Path $appFolder 'monitor.ps1'))
+    $marker = $core.IndexOf('# Run launcher')
+    Test-Condition ($marker -gt 0 -and $platformSource.Contains('[void]$window.ShowDialog()')) 'Missing fixture entry point'
+    . ([scriptblock]::Create($platformSource.Replace('[void]$window.ShowDialog()', 'Inspect-Settings')))
+    . ([scriptblock]::Create($core.Substring(0, $marker)))
+    foreach ($reopen in $false,$true) { [void](Show-WebUISettings) }
+    Write-Output 'Offline WPF settings, picker and manager checks passed.'
+} finally {
+    $env:LOCALAPPDATA = $originalLocal
+    $env:PIA_QB_SELF = $originalLauncher
+    if ((Split-Path -Parent $fixture) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+        (Split-Path -Leaf $fixture) -match '^pia-picker-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $fixture -Recurse -Force
+    }
+}

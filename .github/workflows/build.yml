@@ -67,6 +67,14 @@ jobs:
         run: |
           $env:PIA_QB_TEST_DIST = Join-Path $env:RUNNER_TEMP 'extracted/PIA to qB Port'
           python -B tests/test_launcher.py -v
+      - name: Test palette storage and WPF with isolated profiles
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PIA_QB_TEST_DIST = Join-Path $env:RUNNER_TEMP 'extracted/PIA to qB Port'
+          powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File tests/test_palettes.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File tests/test_picker.ps1
       - name: Check pinned tools for updates
         if: github.event_name == 'schedule' && runner.os == 'Linux'
         env:

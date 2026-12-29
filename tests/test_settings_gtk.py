@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -13,12 +14,19 @@ ROOT = Path(__file__).resolve().parents[1]
 if sys.platform.startswith("linux"):
     sys.path.insert(0, str(ROOT / "src" / "app"))
     import settings
+    import palettes
+    import picker
     from settings import Gdk, GLib, Gtk
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
 class SettingsTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        isolated = patch.dict(os.environ, XDG_CONFIG_HOME=directory.name)
+        isolated.start()
+        self.addCleanup(isolated.stop)
         self.initial = dict(Url="https://example.invalid", Port=9090,
                             Username="Zoë", Password="étude☃", Notice="Sample notice")
         self.reader = io.BytesIO()
@@ -64,6 +72,177 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(self.writer.getvalue(), b"")
         self.assertEqual(self.fields["Password"].get_text(), "")
         self.assertFalse(self.window.failed)
+
+    def open_picker(self):
+        self.window.present()
+        Gtk.test_widget_wait_for_draw(self.window)
+        app = self.window.appearance
+        app.palette.emit("clicked")
+        dialog = app.picker
+        Gtk.test_widget_wait_for_draw(dialog)
+        self.addCleanup(dialog.destroy)
+        return app, dialog
+
+    def test_picker_preview_apply_keys_and_reopen(self):
+        app, dialog = self.open_picker()
+        library = app.library
+        self.assertEqual(len(dialog.cards), 14)
+        self.assertEqual(dialog.cards[1].current["name"], "Apple")
+        self.assertTrue(dialog.cards[0].button.get_active())
+        self.assertTrue(dialog.get_modal())
+        current = dialog.cards[1]
+        starting = app.dark
+        for target in (current.button, current.variant):
+            valid, bounds = target.compute_bounds(dialog)
+            self.assertTrue(valid)
+            hit = dialog.pick(bounds.get_x() + bounds.get_width() / 2,
+                              bounds.get_y() + bounds.get_height() / 2, Gtk.PickFlags.DEFAULT)
+            while hit and not isinstance(hit, Gtk.Button):
+                hit = hit.get_parent()
+            self.assertIs(hit, target)
+        self.assertTrue(current.variant.grab_focus())
+        self.assertFalse(dialog.key(Gdk.KEY_Return))
+        current.variant.emit("clicked")
+        self.assertEqual(current.current["appearance"], "light" if starting else "dark")
+        self.assertEqual(library.selection, "System")
+        self.assertFalse(library.preference.exists())
+        app.update()
+        self.assertEqual(current.current["appearance"], "light" if starting else "dark")
+        current.button.grab_focus()
+        self.assertTrue(dialog.key(Gdk.KEY_space))
+        self.assertIs(current.current, library.selected)
+        self.assertTrue(current.button.get_active())
+        self.assertEqual(app.dark, not starting)
+        self.assertTrue(all(c.current["appearance"] == library.selected["appearance"] for c in dialog.cards[1:]))
+        self.assertEqual(palettes.Library().selection, library.selection)
+        self.assertIn("Apple", dialog.status.get_text())
+        current.variant.emit("clicked")
+        self.assertFalse(current.button.get_active())
+        self.assertIs(current.other, library.selected)
+        self.assertTrue(dialog.key(Gdk.KEY_Escape))
+        self.assertIsNone(app.picker)
+        app.show_picker()
+        self.addCleanup(app.picker.destroy)
+        self.assertTrue(app.picker.cards[1].button.get_active())
+        self.assertIs(app.picker.get_focus(), app.picker.cards[1].button)
+        for key, index in ((Gdk.KEY_End, -1), (Gdk.KEY_Home, 0), (Gdk.KEY_Down, 1),
+                           (Gdk.KEY_Right, 2), (Gdk.KEY_Left, 1), (Gdk.KEY_Up, 0)):
+            self.assertTrue(app.picker.key(key))
+            self.assertTrue(app.picker.cards[index].button.get_active())
+        self.assertEqual(self.fields["Password"].get_text(), self.initial["Password"])
+        self.assertEqual(self.writer.getvalue(), b"")
+
+    def test_manual_modes_pair_toggle_contrast_and_reset(self):
+        app, dialog = self.open_picker()
+        settings = app.settings
+        original_theme = settings.props.gtk_theme_name
+        original_animation = settings.props.gtk_enable_animations
+        self.addCleanup(settings.set_property, "gtk-theme-name", original_theme)
+        self.addCleanup(settings.set_property, "gtk-enable-animations", original_animation)
+        settings.props.gtk_theme_name = "Adwaita"
+        settings.props.gtk_enable_animations = True
+        app.choose("Dark")
+        self.assertTrue(app.dark)
+        self.assertIsNotNone(app.fade)
+        settings.props.gtk_enable_animations = False
+        self.assertIsNone(app.fade)
+        app.switch()
+        self.assertFalse(app.dark)
+        self.assertEqual(palettes.Library().selection, "Light")
+        card = dialog.cards[1]
+        card.button.emit("clicked")
+        before = app.library.selected
+        app.switch()
+        self.assertIs(app.library.partner(before), app.library.selected)
+        self.assertTrue(app.dark)
+        settings.props.gtk_theme_name = "HighContrast"
+        self.assertTrue(app.high)
+        self.assertFalse(card.picture.get_visible())
+        self.assertIn("High contrast", dialog.status.get_text())
+        settings.props.gtk_theme_name = "Adwaita"
+        self.assertTrue(card.picture.get_visible())
+        self.assertTrue(app.dark)
+        gesture = next(g for g in app.toggle.observe_controllers()
+                       if isinstance(g, Gtk.GestureClick) and g.get_button() == Gdk.BUTTON_SECONDARY)
+        with patch.object(gesture, "set_state"):
+            gesture.emit("pressed", 1, 1, 1)
+        self.assertEqual(app.library.selection, "System")
+        self.assertEqual(palettes.Library().selection, "System")
+        app.choose("Dark")
+        shifted = Mock()
+        keyboard = shifted.get_display().get_default_seat().get_keyboard()
+        keyboard.get_modifier_state.return_value = Gdk.ModifierType.SHIFT_MASK
+        app._clicked(shifted)
+        self.assertEqual(palettes.Library().selection, "System")
+        self.assertEqual(picker.ink("#000000", "#000000"), "#FFFFFF")
+        self.assertEqual(picker.ink("#EEEEEE", "#EEEEEE"), "#000000")
+
+    def test_preview_sort_resize_and_live_desktop(self):
+        app, dialog = self.open_picker()
+        settings = app.settings
+        self.addCleanup(settings.set_property, "gtk-theme-name", settings.props.gtk_theme_name)
+        settings.props.gtk_theme_name = "Adwaita"
+        app.choose("Light")
+        library = app.library
+        source = library.path.parent / "pair.json"
+        first = dict(library.themes[0], name="Aardvark", id="one", pairedThemeId="TWO")
+        second = dict(library.themes[1], name="Zebra", id="two", pairedThemeId="ONE")
+        source.write_bytes(palettes.encode({"themes": [first, second]}))
+        library.add(source)
+        app.update()
+        card = dialog.cards[1]
+        self.assertEqual(card.current["name"], "Aardvark")
+        card.variant.grab_focus()
+        card.variant.emit("clicked")
+        self.assertIs(dialog.cards[-1], card)
+        self.assertIs(dialog.get_focus(), card.variant)
+        for width, count in ((405, 1), (810, 2), (1300, 3)):
+            dialog.arrange(None, width, 500)
+            self.assertEqual(dialog.columns, count)
+            self.assertIs(dialog.get_focus(), card.variant)
+        app.choose("Dark")
+        self.assertEqual(dialog.cards[-1].current["name"], "Zebra")
+        app.choose("Light")
+        self.assertEqual(dialog.cards[1].current["name"], "Aardvark")
+        app.choose("System")
+        self.assertTrue(dialog.cards[0].button.get_active())
+        settings.props.gtk_theme_name = "Adwaita-dark"
+        self.assertTrue(all(c.current["appearance"] == ("dark" if app.dark else "light")
+                            for c in dialog.cards[1:]))
+
+    def test_manage_confirm_import_export_and_unpaired(self):
+        app, dialog = self.open_picker()
+        library = app.library
+        card = dialog.cards[1]
+        card.apply()
+        active = library.selected
+        dialog.manage.emit("clicked")
+        manager = dialog.manager
+        self.addCleanup(manager.destroy)
+        self.assertTrue(manager.get_modal())
+        self.assertIs(manager.get_transient_for(), dialog)
+        output = library.path.parent / "single.json"
+        manager.transfer("single", output, active)
+        self.assertEqual(palettes.decode(output.read_bytes())["themes"], [active])
+        manager.confirm(active)
+        manager.confirmation.response(Gtk.ResponseType.CANCEL)
+        self.assertIs(library.selected, active)
+        manager.confirm(active)
+        manager.confirmation.response(Gtk.ResponseType.ACCEPT)
+        self.assertEqual(library.selection, "System")
+        self.assertIsNone(dialog.cards[1].variant)
+        dialog.cards[1].apply()
+        dark = app.dark
+        app.switch()
+        self.assertEqual(library.selection, "Light" if dark else "Dark")
+        manager.transfer("add", output)
+        self.assertIn("Added 1", manager.status.get_text())
+        self.assertIsNotNone(dialog.cards[1].variant)
+        manager.transfer("add", output)
+        self.assertIn("Skipped 1", manager.status.get_text())
+        manager.key(Gdk.KEY_Escape)
+        self.assertIsNone(dialog.manager)
+        self.assertIs(dialog.get_focus(), dialog.manage)
 
     def test_escape(self):
         self.window.keys.emit("key-pressed", Gdk.KEY_Escape, 0, Gdk.ModifierType(0))

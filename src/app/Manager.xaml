@@ -1,0 +1,61 @@
+<!-- SPDX-FileCopyrightText: 2026 JramJAM -->
+<!-- SPDX-License-Identifier: LicenseRef-MIT-Plus-Commons-Clause-1.0 -->
+<Window
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True" FontSize="14"
+ Background="{DynamicResource Canvas}" Foreground="{DynamicResource Text}"
+ Title="Add/remove themes" Width="620" Height="560" MinWidth="340" MinHeight="405">
+ <Grid Background="{DynamicResource Canvas}">
+ <DockPanel Margin="20">
+  <StackPanel DockPanel.Dock="Top" x:Name="Commands">
+   <TextBlock Text="Your themes" FontSize="{DynamicResource TitleSize}" FontWeight="SemiBold"/>
+   <TextBlock Text="Add a JSON theme or collection. PIA to qB Port skips existing IDs and leaves the original file unchanged."
+              TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,4,0,12"/>
+   <WrapPanel><Button x:Name="Add" HorizontalAlignment="Left" Tag="Primary" Content="Add themes…"
+           TabIndex="0" Margin="0,0,8,12" Padding="12,7"/>
+    <Button x:Name="ExportAll" Content="Export collection…" TabIndex="0" Margin="0,0,0,12" Padding="12,7"/>
+   </WrapPanel>
+  </StackPanel>
+  <Button DockPanel.Dock="Bottom" Content="_Close" x:Name="Dismiss"
+          MinWidth="88" Padding="12,6" Margin="0,12,0,0" HorizontalAlignment="Right" TabIndex="3"/>
+  <TextBlock x:Name="Status" DockPanel.Dock="Bottom" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+             Foreground="{DynamicResource Muted}" Margin="0,8,0,0" TextTrimming="CharacterEllipsis" MaxHeight="62"/>
+  <StackPanel DockPanel.Dock="Bottom" x:Name="Confirm" Visibility="Collapsed" Margin="0,8,0,0">
+   <TextBlock x:Name="Prompt" AutomationProperties.LiveSetting="Assertive" TextWrapping="Wrap"
+              TextTrimming="CharacterEllipsis" MaxHeight="66"/>
+   <WrapPanel HorizontalAlignment="Right" Margin="0,8,0,0">
+    <Button x:Name="Single" Content="Export theme…" Margin="0,0,8,4" Padding="10,5"/>
+    <Button x:Name="Together" Content="Export light and dark together…" Margin="0,0,8,4" Padding="10,5"/>
+    <Button x:Name="Split" Content="Export light and dark separately…" Margin="0,0,8,4" Padding="10,5"/>
+    <Button x:Name="Cancel" Content="_Cancel" Margin="0,0,8,0" Padding="12,5"/>
+    <Button x:Name="Remove" Content="_Remove" Padding="12,5"/>
+   </WrapPanel>
+  </StackPanel>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+   <StackPanel x:Name="Rows" Margin="0,0,4,0">
+    <StackPanel.Resources>
+     <DataTemplate x:Key="ThemeRow">
+      <Border Background="{DynamicResource Panel}"
+              BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1"
+              CornerRadius="10" Padding="11" Margin="0,3">
+       <DockPanel>
+        <WrapPanel MaxWidth="{DynamicResource RowActionsWidth}" DockPanel.Dock="Right" VerticalAlignment="Center">
+        <Button x:Name="Export" Content="Export…" AutomationProperties.Name="{Binding ExportAction}"
+                Margin="6,2,0,2" Padding="9,6" TabIndex="1"/>
+        <Button x:Name="Request" Content="Remove…" AutomationProperties.Name="{Binding Action}"
+                Margin="6,2,0,2" Padding="9,6" TabIndex="1"/>
+        </WrapPanel>
+        <StackPanel VerticalAlignment="Center">
+         <TextBlock Text="{Binding Name}" FontWeight="SemiBold" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+         <TextBlock Text="{Binding Id}" Foreground="{DynamicResource Muted}" FontSize="12"
+                    ToolTip="{Binding Id}" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+       </DockPanel>
+      </Border>
+     </DataTemplate>
+    </StackPanel.Resources>
+   </StackPanel>
+  </ScrollViewer>
+ </DockPanel>
+ </Grid>
+</Window>

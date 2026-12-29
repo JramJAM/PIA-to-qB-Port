@@ -176,25 +176,85 @@ function Clear-Report {
     try { [Console]::Clear() } catch [IO.IOException] { }
 }
 
+function Get-ReportStyle([string]$folder) {
+    # Only emit numeric SGR sequences. Never interpolate text from an imported file.
+    try {
+        $pref = [IO.FileInfo]::new([IO.Path]::Combine($folder, 'appearance.dat'))
+        if (!$pref.Exists -or $pref.Length -gt 16MB) { return }
+        $choice = [IO.File]::ReadAllText($pref.FullName)
+        if ($choice -ceq 'Dark') { $bg = '#202020'; $fg = '#FFFFFF'; $accent = '#76B9ED' }
+        elseif ($choice -ceq 'Light') { $bg = '#FCFCFC'; $fg = '#191919'; $accent = '#005A9E' }
+        elseif ($choice.StartsWith('theme:', [StringComparison]::Ordinal)) {
+            $file = [IO.FileInfo]::new([IO.Path]::Combine($folder, 'color-themes.json'))
+            if (!$file.Exists -or $file.Length -gt 16MB) { return }
+            $options = @{}
+            if ($IsLinux) { $options.DateKind = 'String'; $options.AsHashtable = $true }
+            $doc = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file.FullName)) @options
+            $theme = $doc.themes | Where-Object { $_.id -ceq $choice.Substring(6) } | Select-Object -First 1
+            if (!$theme) { return }
+            $bg,$fg,$accent = foreach ($role in 'appBackground','primaryText','graphicAccent') {
+                $key = $theme.roles.$role
+                if ($key -isnot [string] -or $key -cnotmatch '\As[1-5]\z') { throw 'Invalid role' }
+                $theme.swatches.$key
+            }
+        } else { return }
+        $rgb = foreach ($hex in $bg,$fg,$accent) {
+            if ($hex -isnot [string] -or $hex -notmatch '\A#[0-9a-f]{6}\z') { throw 'Invalid color' }
+            ,@(1,3,5 | ForEach-Object { [Convert]::ToInt32($hex.Substring($_, 2), 16) })
+        }
+        $light = foreach ($color in $rgb) {
+            $r,$g,$b = foreach ($byte in $color) {
+                $x = $byte / 255
+                if ($x -le 0.04045) { $x / 12.92 } else { [Math]::Pow(($x + 0.055) / 1.055, 2.4) }
+            }
+            0.2126*$r + 0.7152*$g + 0.0722*$b + 0.05
+        }
+        foreach ($i in 1,2) {
+            if ([Math]::Max($light[0],$light[$i]) / [Math]::Min($light[0],$light[$i]) -lt 4.5) {
+                $rgb[$i] = if ($light[0] -ge 0.225) { 0,0,0 } else { 255,255,255 }
+            }
+        }
+        $esc = [char]27
+        $prefix = "$esc[48;2;$($rgb[0] -join ';');38;2;"
+        return @{ Text = "$prefix$($rgb[1] -join ';')m"; Accent = "$prefix$($rgb[2] -join ';')m"; End = "$esc[0m" }
+    } catch { return } # An unavailable appearance must never interrupt monitoring.
+}
+
+function Get-ReportStamp {
+    if (!$appearanceFolder) { return }
+    try {
+        if (!$IsLinux -and [Windows.SystemParameters]::HighContrast) { return }
+        $pref = [IO.Path]::Combine($appearanceFolder, 'appearance.dat')
+        $library = [IO.Path]::Combine($appearanceFolder, 'color-themes.json')
+        return "$([IO.File]::GetLastWriteTimeUtc($pref).Ticks)/$([IO.File]::GetLastWriteTimeUtc($library).Ticks)"
+    } catch { return }
+}
+
 function Show-CheckReport([datetime]$Started, [datetime]$Next, $Forwarded, $Listening, $Failure) {
-    # Use the host palette. Legacy console fonts may not contain the check mark.
+    # Each span resets its own colors. Never change the host palette or shell prompt.
+    $style = if ($reportStamp) { Get-ReportStyle $appearanceFolder }
+    function Write-ReportLine($value, [switch]$NoNewline, [switch]$Emphasis) {
+        $options = @{}
+        if ($style) {
+            $startColor = if ($Emphasis) { $style.Accent } else { $style.Text }
+            $value = "$startColor$value$($style.End)"
+        } elseif ($Emphasis -and !$env:NO_COLOR -and [Console]::BackgroundColor -in 'Black','DarkBlue','DarkMagenta','DarkGray') {
+            $options.ForegroundColor = 'Green'
+        }
+        Write-Host $value -NoNewline:$NoNewline @options
+    }
     $width = [Math]::Min(60, [Math]::Max(1, [Console]::WindowWidth - 1))
     $unicode = $env:WT_SESSION -or [Console]::OutputEncoding.CodePage -eq 65001
     $mark = if ($unicode) { [char]0x2713 } else { '[OK]' }
     $rule = if ($unicode) { [string][char]0x2500 } else { '-' }
     $verified = !$Failure -and $Forwarded -and $Listening -eq $Forwarded
-    $color = @{}
-    if ($verified -and [Console]::BackgroundColor -in 'Black','DarkBlue','DarkMagenta','DarkGray') {
-        $color.ForegroundColor = 'Green'
-    }
-
     Clear-Report
     if ($verified) {
-        Write-Host "$mark Listening port verified" @color
+        Write-ReportLine "$mark Listening port verified" -Emphasis
     } else {
-        Write-Host 'Listening port not verified'
+        Write-ReportLine 'Listening port not verified'
         if ($Failure) { Show-Failure $Failure }
-        Write-Host 'Will retry at the next check.'
+        Write-ReportLine 'Will retry at the next check.'
     }
     Write-Host ''
     $ports = [ordered]@{ 'PIA forwarded port' = $Forwarded; 'qBittorrent listening port' = $Listening }
@@ -202,26 +262,26 @@ function Show-CheckReport([datetime]$Started, [datetime]$Next, $Forwarded, $List
         $value = $ports[$label]
         if (!$value) { $value = '--' }
         if ($width -ge 34) {
-            Write-Host $label.PadRight(29) -NoNewline
+            Write-ReportLine $label.PadRight(29) -NoNewline
         } else {
-            Write-Host $label
+            Write-ReportLine $label
         }
-        Write-Host $value @color
+        Write-ReportLine $value -Emphasis:$verified
     }
-    Write-Host ($rule * $width)
+    Write-ReportLine ($rule * $width)
     $lastTime = 'Last check  {0:HH:mm:ss}' -f $Started
     $nextTime = 'Next check  {0:HH:mm:ss}' -f $Next
     $secondColumn = if ($width -ge 47) { 27 } else { 0 }
-    if ($secondColumn) { Write-Host $lastTime.PadRight($secondColumn) -NoNewline }
-    else { Write-Host $lastTime }
-    Write-Host $nextTime
-    Write-Host 'Checks every 10 minutes'
+    if ($secondColumn) { Write-ReportLine $lastTime.PadRight($secondColumn) -NoNewline }
+    else { Write-ReportLine $lastTime }
+    Write-ReportLine $nextTime
+    Write-ReportLine 'Checks every 10 minutes'
     Write-Host ''
     if (!$override -and !$control.Input) {
-        if ($secondColumn) { Write-Host '[S] Settings'.PadRight($secondColumn) -NoNewline }
-        else { Write-Host '[S] Settings' }
+        if ($secondColumn) { Write-ReportLine '[S] Settings'.PadRight($secondColumn) -NoNewline }
+        else { Write-ReportLine '[S] Settings' }
     }
-    Write-Host '[C] Stop and close'
+    Write-ReportLine '[C] Stop and close'
 }
 
 function Show-Failure($failure) {
@@ -337,6 +397,14 @@ try {
     }
     Add-Type -AssemblyName System.Net.Http
     $interactive = !$once -and ![Console]::IsOutputRedirected
+    $appearanceFolder = $null
+    if ($interactive -and !$override -and !$env:NO_COLOR -and $env:GTK_THEME -notmatch 'HighContrast' -and
+        ($env:WT_SESSION -or $env:COLORTERM -in 'truecolor','24bit')) {
+        try {
+            if (!$IsLinux) { Add-Type -AssemblyName PresentationFramework }
+            $appearanceFolder = [IO.Path]::Combine([IO.Path]::GetDirectoryName($settingsPath), 'appearance-v1')
+        } catch { }
+    }
     if ($interactive -and !$IsLinux) {
         try {
             $oldTitle = [Console]::Title
@@ -398,6 +466,8 @@ try {
 
         $next = (Get-Date).Add($interval - $clock.Elapsed)
         if ($interactive) {
+            $reportStamp = Get-ReportStamp
+            $nextRefresh = $clock.ElapsedMilliseconds + 2000
             Show-CheckReport -Started $started -Next $next @result
         } else {
             Write-Host ("Next check at {0:HH:mm:ss}. Press C to stop and close." -f $next)
@@ -410,6 +480,15 @@ try {
                 if (Show-WebUISettings) {
                     $loadedStamp = $null
                     break
+                }
+                $nextRefresh = 0
+            }
+            if ($appearanceFolder -and $clock.ElapsedMilliseconds -ge $nextRefresh) {
+                $nextRefresh = $clock.ElapsedMilliseconds + 2000
+                $newStamp = Get-ReportStamp
+                if ($newStamp -ne $reportStamp) {
+                    $reportStamp = $newStamp
+                    Show-CheckReport -Started $started -Next $next @result
                 }
             }
             [Threading.Thread]::Sleep(150)

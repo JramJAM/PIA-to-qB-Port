@@ -10,6 +10,9 @@ try:
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, GLib, Gtk, Pango
+    # -I excludes the script directory. Load only the shipped helpers beside it.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from picker import Appearance, dim_parent, set_content
 except (ImportError, ValueError):
     if __name__ == "__main__":
         sys.exit(1)
@@ -65,7 +68,7 @@ def license_text():
 class SettingsWindow(Gtk.Window):
     def __init__(self, initial, reader, writer, loop):
         super().__init__(title="PIA to qB Port settings", default_width=780,
-                         default_height=365)
+                         default_height=415)
         self.reader, self.writer, self.loop = reader, writer, loop
         self.failed = False
         self.saving = False
@@ -89,7 +92,9 @@ class SettingsWindow(Gtk.Window):
             entry.set_text(value)
 
         root = stack(0)
-        self.set_child(root)
+        set_content(self, root)
+        self.appearance = Appearance(self)
+        root.append(self.appearance.toolbar)
         # GTK can pick the header bar on the shared edge with the content.
         # Capture on their common ancestor and claim only matching presses.
         click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
@@ -264,6 +269,7 @@ class SettingsWindow(Gtk.Window):
                                  modal=True, destroy_with_parent=True,
                                  default_width=646, default_height=520)
         close_on_escape(self.dialog)
+        dim_parent(self.dialog, self)
         self.dialog.connect("close-request", self._license_closed)
         content = stack(12, 18)
         self.dialog.set_child(content)

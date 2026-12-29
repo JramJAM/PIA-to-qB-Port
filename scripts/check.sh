@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends bandit shellcheck python3-gi gir1.2-gtk-4.0 weston
+sudo apt-get install -y --no-install-recommends bandit shellcheck python3-gi gir1.2-gtk-4.0 librsvg2-common weston
 curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/lint.tar.gz"
 echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/lint.tar.gz" | sha256sum -c -
 tar -xzf "$RUNNER_TEMP/lint.tar.gz" -C "$RUNNER_TEMP" actionlint
@@ -24,4 +24,5 @@ for _ in {1..100}; do
     if [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then break; fi
     sleep 0.1
 done
+/usr/bin/python3 -I -B tests/test_palettes.py -v
 /usr/bin/python3 -I -B tests/test_settings_gtk.py -v

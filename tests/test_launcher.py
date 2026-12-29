@@ -1,5 +1,6 @@
 """Offline Windows and Linux regression tests. Run with python -B tests/test_launcher.py."""
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ WINDOWS = os.name == "nt"
 SOURCE = Path(__file__).resolve().parents[1] / "src" / ("PIA to qB Port.bat" if WINDOWS else "PIA to qB Port")
 SUPPORT = SOURCE.parent / "app"
 PLATFORM = "windows.ps1" if WINDOWS else "linux.ps1"
+THEME_FILES = ("Palettes.cs", "Picker.cs", "Picker.xaml", "Manager.xaml") if WINDOWS else ("palettes.py", "picker.py")
 # Allow cold PowerShell, WPF and compiler startup on busy build machines.
 # The application's PIA and Web UI deadlines remain part of the tests.
 PROCESS_TIMEOUT = 60
@@ -80,6 +82,9 @@ class Launcher(unittest.TestCase):
         shutil.copyfile(SOURCE, cls.script)
         cls.support = cls.root / "app"
         cls.support.mkdir()
+        shutil.copytree(SUPPORT / "assets", cls.support / "assets")
+        for name in THEME_FILES:
+            shutil.copyfile(SUPPORT / name, cls.support / name)
         cls.core = cls.support / "monitor.ps1"
         cls.platform = cls.support / PLATFORM
         if WINDOWS:
@@ -409,6 +414,27 @@ foreach ($line in $text.Split([Environment]::NewLine.ToCharArray())) {
 }
 """, replacements=[("[Console]::WindowWidth - 1", "$columns")])
 
+    def test_report_appearance(self):
+        self.settings_fixture(r"""
+$folder = Join-Path $env:TEMP 'report'
+[void][IO.Directory]::CreateDirectory($folder)
+$pref = Join-Path $folder 'appearance.dat'
+$file = Join-Path $folder 'color-themes.json'
+[IO.File]::WriteAllText($pref, 'System')
+if (Get-ReportStyle $folder) { throw 'System should keep the terminal palette' }
+[IO.File]::WriteAllText($pref, 'Dark')
+$style = Get-ReportStyle $folder
+if (!$style.Text.Contains('48;2;32;32;32;38;2;255;255;255m')) { throw 'Dark report' }
+[IO.File]::WriteAllText($pref, 'theme:test')
+$json = '{"themes":[{"id":"test","roles":{"appBackground":"s2","primaryText":"s1","graphicAccent":"s3"},"swatches":{"s1":"#111111","s2":"#111111","s3":"#77EEFF"}}]}'
+[IO.File]::WriteAllText($file, $json)
+$style = Get-ReportStyle $folder
+if (!$style.Text.Contains('17;17;17;38;2;255;255;255m') -or !$style.Accent.Contains('119;238;255m') -or
+    $style.End -ne "$([char]27)[0m") { throw 'Role lookup, contrast or reset' }
+[IO.File]::WriteAllText($file, $json.Replace('#77EEFF', 'invalid'))
+if (Get-ReportStyle $folder) { throw 'Unsafe color' }
+""")
+
     @unittest.skipUnless(WINDOWS, "Windows WPF")
     def test_settings_reflow(self):
         self.settings_fixture(r"""
@@ -715,7 +741,13 @@ assert json.loads(input())['Saved']
         app = folder / "app"
         for name in ("README.md", "LICENSE", "monitor.ps1", PLATFORM):
             self.assertTrue((app / name).is_file(), name)
-        for name in ("monitor.png", "settings.png", "linux-settings.png"):
+        for name in THEME_FILES + ("assets/JAM Themes.json",):
+            self.assertEqual((app / name).read_bytes(), (SUPPORT / name).read_bytes())
+        bundle = (app / "assets/JAM Themes.json").read_bytes()
+        self.assertEqual(hashlib.sha256(bundle).hexdigest(), "df238752347d2ee49eba945cb3367971075f4983d7bc2478371c96f78cb1cc0f")
+        self.assertEqual(len(json.loads(bundle)["themes"]), 26)
+        for name in ("monitor.png", "settings.png", "linux-settings.png", "themes.png", "linux-themes.png",
+                     "manage-themes.png"):
             relative = "docs/screenshots/" + name
             self.assertIn(f"]({relative})", (app / "README.md").read_text(encoding="utf-8"))
             self.assertEqual((app / relative).read_bytes(), (SOURCE.parents[1] / relative).read_bytes())

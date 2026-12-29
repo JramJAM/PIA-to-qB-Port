@@ -2,6 +2,9 @@
 *.bat -text whitespace=cr-at-eol
 *.ps1 text eol=lf
 *.py text eol=lf
+*.cs text eol=lf
+*.xaml text eol=lf
+"src/app/assets/JAM Themes.json" -text
 *.sh text eol=lf
 "src/PIA to qB Port" text eol=lf
 src/app/Settings text eol=lf

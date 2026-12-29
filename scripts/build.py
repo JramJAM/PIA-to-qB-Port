@@ -33,18 +33,22 @@ def build(output, pwsh_home=None, *, windows=None):
             shutil.copyfile(ROOT / file, app / file)
         images = app / "docs/screenshots"
         images.mkdir(parents=True)
-        for name in ("monitor.png", "settings.png", "linux-settings.png"):
+        for name in ("monitor.png", "settings.png", "linux-settings.png", "themes.png", "linux-themes.png",
+                     "manage-themes.png"):
             shutil.copyfile(ROOT / "docs/screenshots" / name, images / name)
         src = ROOT / "src"
+        (app / "assets").mkdir()
+        shutil.copyfile(src / "app/assets/JAM Themes.json", app / "assets/JAM Themes.json")
         shutil.copyfile(src / "app/monitor.ps1", app / "monitor.ps1")
         if windows:
             shutil.copyfile(src / f"{NAME}.bat", folder / f"{NAME}.bat")
-            shutil.copyfile(src / "app/windows.ps1", app / "windows.ps1")
+            for name in ("windows.ps1", "Palettes.cs", "Picker.cs", "Picker.xaml", "Manager.xaml"):
+                shutil.copyfile(src / "app" / name, app / name)
             shortcut = (src / "Settings.bat").read_bytes()
             (app / "Settings.bat").write_bytes(shortcut.replace(b"%~dp0", b"%~dp0..\\"))
         else:
             shutil.copyfile(src / NAME, folder / NAME)
-            for name in ("Settings", "linux.ps1", "settings.py"):
+            for name in ("Settings", "linux.ps1", "settings.py", "palettes.py", "picker.py"):
                 shutil.copyfile(src / "app" / name, app / name)
             for executable in (folder / NAME, app / "Settings"):
                 executable.chmod(0o755)
