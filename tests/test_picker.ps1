@@ -122,7 +122,14 @@ function Inspect-Settings {
             $apply = $apple.FindName('Option')
             Test-Condition ($preview.IsVisible -and $preview.Focusable -and $apply.Focusable) 'Preview keyboard focus'
             $before = $apple.DataContext.Mode
+            $report = $apple.DataContext.Sample.Children[0]
+            $labels = @($report.Child.Child.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] } |
+                ForEach-Object { $_.Text })
+            Test-Condition ($labels -contains 'PIA forwarded port' -and $labels -contains 'qBittorrent listening port' -and
+                @($labels | Where-Object { $_ -eq '48123' }).Count -eq 2) 'Expected a fixed port report'
             Invoke-Click $preview
+            $newReport = $apple.DataContext.Sample.Children[0]
+            Test-Condition ($newReport.Resources['appBackground'].Color -ne $report.Resources['appBackground'].Color) 'Preview colors unchanged'
             Test-Condition ($before -ne $apple.DataContext.Mode -and !$library.Selected) 'Preview applied'
             if ($apple.DataContext.Mode -ne 'Dark') { Invoke-Click $preview }
             Send-Key $apply Enter

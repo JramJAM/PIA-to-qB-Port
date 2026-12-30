@@ -291,52 +291,28 @@ def sample(theme):
 
 @lru_cache(maxsize=32)
 def _render_sample(roles, swatches):
-    # Only validated hex values enter the image. The Gallery sample is independent
-    # of every setting, including the user's URL, name and sign-in fields.
+    # Fixed monitor report. Only validated candidate colors enter the SVG.
     c, s = dict(roles), dict(swatches)
     bars = "".join(f'<rect x="{1 + 58 * i}" y="125" width="54" height="14" rx="3" '
                    f'fill="{s[key]}" stroke="#888" stroke-opacity=".65"/>'
                    for i, key in enumerate(("s1", "s2", "s3", "s4", "s5")))
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="576" height="280" viewBox="0 0 288 140"
-                   font-family="sans-serif" font-weight="bold" font-size="9" fill="{c['primaryText']}">
-    <defs>
-      <linearGradient id="sky" x2="0" y2="1">
-        <stop stop-color="{c['alternateSurface']}"/><stop offset="1" stop-color="{c['graphicAccent']}"/>
-      </linearGradient>
-      <path id="pine" d="M0,0 L-3,8 -1,7 -4,12 -2,11 -5,16 5,16 2,11 4,12 1,7 3,8 Z"/>
-    </defs>
-    <rect width="288" height="116" rx="6" fill="{c['appBackground']}"/>
-    <text x="9" y="17" font-size="12">Live preview</text>
-    <rect x="223" y="5" width="58" height="16" rx="8" fill="{c['selectedBackground']}"/>
-    <text x="233" y="16" fill="{c['selectedForeground']}">Normal</text>
-    <rect x="6" y="26" width="276" height="84" rx="5" fill="{c['surface']}"/>
-    <rect x="6" y="26" width="64" height="84" rx="4" fill="{c['navigationBackground']}"/>
-    <g fill="{c['navigationText']}">
-      <text x="14" y="43" font-size="11">Gallery</text>
-      <text x="14" y="61">Library</text><text x="14" y="98">Favorites</text>
+                   font-family="monospace" font-size="10" fill="{c['primaryText']}">
+    <rect x=".5" y=".5" width="287" height="115" rx="6" fill="{c['appBackground']}" stroke="{c['controlBorder']}"/>
+    <g fill="{c['graphicAccent']}" font-weight="bold" font-size="13">
+      <path d="M12 16l4 4 8-8" stroke="{c['graphicAccent']}" stroke-width="2" fill="none"/>
+      <text x="31" y="20">Listening port verified</text>
+      <text x="275" y="38" text-anchor="end">48123</text>
+      <text x="275" y="53" text-anchor="end">48123</text>
     </g>
-    <rect x="10" y="66" width="55" height="17" rx="4" fill="{c['selectedBackground']}"/>
-    <text x="14" y="78" fill="{c['selectedForeground']}">Albums</text>
-    <text x="75" y="43" font-size="11">Edit album</text>
-    <g transform="translate(75 49)">
-      <rect width="103" height="54" fill="url(#sky)"/>
-      <circle cx="70" cy="14" r="7" fill="{c['graphicAccent']}"/>
-      <path d="M0 24L14 18 27 22 55 11 69 24 88 13 103 9 V39 H0Z" fill="{s['s4']}"/>
-      <path d="M0 32L36 7 79 37H0Z" fill="{s['s5']}"/>
-      <path d="M17 20L36 7 57 22 43 16 41 18 36 12 31 19 29 16Z" fill="{c['primaryText']}"/>
-      <rect y="36" width="103" height="18" fill="{s['s4']}"/>
-      <path d="M60 37h20l-12 2 9 2-9 1 5 2h-9l7-3z" fill="{c['graphicAccent']}"/>
-      <g fill="{s['s2']}">
-        <path d="M0 30L47 38 15 38 55 54H0ZM103 26L61 36 103 37ZM103 40L70 54H103Z"/>
-        <use href="#pine" x="6" y="19"/><use href="#pine" x="13" y="23"/>
-        <use href="#pine" x="97" y="16"/><use href="#pine" x="91" y="20"/>
-      </g>
-    </g>
-    <text x="185" y="59" fill="{c['secondaryText']}">Album name</text>
-    <rect x="185" y="64" width="90" height="17" rx="4" fill="{c['inputBackground']}"/>
-    <text x="190" y="76" fill="{c['inputText']}">Weekend away</text>
-    <rect x="229" y="86" width="46" height="17" rx="4" fill="{c['primaryAction']}"/>
-    <text x="239" y="98" font-size="10" fill="{c['onPrimaryAction']}">Save</text>
+    <text x="12" y="38">PIA forwarded port</text>
+    <text x="12" y="53">qBittorrent listening port</text>
+    <path d="M12 60.5h263" stroke="{c['controlBorder']}"/>
+    <text x="12" y="75">Last check 09:30:00</text>
+    <text x="155" y="75">Next check 09:40:00</text>
+    <text x="12" y="89" fill="{c['secondaryText']}">Checks every 10 minutes</text>
+    <text x="12" y="106">[S] Settings</text>
+    <text x="155" y="106">[C] Stop and close</text>
     {bars}</svg>"""
     try:
         loader = GdkPixbuf.PixbufLoader.new_with_type("svg")

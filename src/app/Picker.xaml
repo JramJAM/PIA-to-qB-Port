@@ -6,54 +6,30 @@
  Background="{DynamicResource Canvas}" Foreground="{DynamicResource Text}"
  Title="Color themes — PIA to qB Port" Width="1056" Height="730" MinWidth="330" MinHeight="310">
  <Window.Resources>
-  <!-- Only color resources enter the miniature. No account, file or editor data. -->
+  <!-- Fixed monitor report. Only the candidate colors come from outside the template. -->
   <DataTemplate x:Key="Sample">
-   <Viewbox Stretch="Uniform" IsHitTestVisible="False" TextElement.FontSize="10" TextOptions.TextFormattingMode="Ideal">
+   <Viewbox Stretch="Uniform" IsHitTestVisible="False" TextOptions.TextFormattingMode="Ideal">
     <Border Width="288" Height="116" CornerRadius="6" Background="{DynamicResource appBackground}"
             BorderBrush="{DynamicResource controlBorder}" BorderThickness="1">
-     <DockPanel>
-      <Border DockPanel.Dock="Left" Background="{DynamicResource navigationBackground}" CornerRadius="5,0,0,5" Width="73">
-       <StackPanel Margin="5,7" TextElement.Foreground="{DynamicResource navigationText}">
-        <TextBlock Text="Gallery" FontWeight="Bold" FontSize="13" Margin="4,0,0,9"/>
-        <TextBlock Text="Library" Margin="5,0,0,6"/>
-        <Border Background="{DynamicResource selectedBackground}" CornerRadius="3" Padding="5,3">
-         <TextBlock Text="Albums" Foreground="{DynamicResource selectedForeground}" FontWeight="SemiBold"/>
-        </Border>
-        <TextBlock Text="Favorites" Margin="5,6,0,0"/>
-       </StackPanel>
-      </Border>
-      <DockPanel Margin="7,5">
-       <DockPanel DockPanel.Dock="Top" Margin="1,0,0,5">
-        <Border DockPanel.Dock="Right" Background="{DynamicResource successBackground}" CornerRadius="8" Padding="6,1">
-         <TextBlock Text="✓  Synced" Foreground="{DynamicResource successForeground}" FontSize="9"/>
-        </Border>
-        <TextBlock Text="Edit album" FontWeight="Bold" FontSize="12" Foreground="{DynamicResource primaryText}"/>
-       </DockPanel>
-       <Border Background="{DynamicResource surface}" BorderThickness="1" BorderBrush="{DynamicResource decorativeBorder}"
-               CornerRadius="4" Padding="4">
-        <Grid>
-         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-         <Border x:Name="Landscape" Margin="0,0,6,0"/>
-         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-          <TextBlock Text="Album name" Foreground="{DynamicResource secondaryText}" FontWeight="SemiBold"/>
-          <Border Background="{DynamicResource inputBackground}" BorderBrush="{DynamicResource inputBorder}"
-                  BorderThickness="1" CornerRadius="3" Padding="4,2" Margin="0,3,0,7">
-           <TextBlock Text="Weekend away" Foreground="{DynamicResource inputText}"/>
-          </Border>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-           <Border Background="{DynamicResource secondaryAction}" BorderBrush="{DynamicResource controlBorder}"
-                   BorderThickness="1" CornerRadius="3" Padding="5,2">
-            <TextBlock Text="Cancel" Foreground="{DynamicResource onSecondaryAction}"/>
-           </Border>
-           <Border Background="{DynamicResource primaryAction}" CornerRadius="3" Padding="7,3" Margin="4,0,0,0">
-            <TextBlock Text="Save" FontWeight="Bold" Foreground="{DynamicResource onPrimaryAction}"/>
-           </Border>
-          </StackPanel>
-         </StackPanel>
-        </Grid>
-       </Border>
-      </DockPanel>
-     </DockPanel>
+     <Canvas TextElement.FontFamily="Consolas" TextElement.FontSize="11"
+             TextElement.Foreground="{DynamicResource primaryText}">
+      <Path Canvas.Left="12" Canvas.Top="12" Data="M0,4 L4,8 12,0" StrokeThickness="2"
+            Stroke="{DynamicResource graphicAccent}"/>
+      <TextBlock Canvas.Left="31" Canvas.Top="6" Text="Listening port verified" FontWeight="Bold"
+                 FontSize="14" Foreground="{DynamicResource graphicAccent}"/>
+      <TextBlock Canvas.Left="12" Canvas.Top="28" Text="PIA forwarded port"/>
+      <TextBlock Canvas.Left="12" Canvas.Top="43" Text="qBittorrent listening port"/>
+      <TextBlock Canvas.Right="12" Canvas.Top="26" Text="48123" FontSize="13" FontWeight="Bold"
+                 Foreground="{DynamicResource graphicAccent}"/>
+      <TextBlock Canvas.Right="12" Canvas.Top="41" Text="48123" FontSize="13" FontWeight="Bold"
+                 Foreground="{DynamicResource graphicAccent}"/>
+      <Rectangle Canvas.Left="12" Canvas.Top="60" Width="262" Height="1" Fill="{DynamicResource controlBorder}"/>
+      <TextBlock Canvas.Left="12" Canvas.Top="65" Text="Last check  09:30:00"/>
+      <TextBlock Canvas.Left="155" Canvas.Top="65" Text="Next check  09:40:00"/>
+      <TextBlock Canvas.Left="12" Canvas.Top="79" Text="Checks every 10 minutes" Foreground="{DynamicResource secondaryText}"/>
+      <TextBlock Canvas.Left="12" Canvas.Top="96" Text="[S] Settings"/>
+      <TextBlock Canvas.Left="155" Canvas.Top="96" Text="[C] Stop and close"/>
+     </Canvas>
     </Border>
    </Viewbox>
   </DataTemplate>
