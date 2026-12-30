@@ -26,7 +26,7 @@ function New-TestPair([string]$name) {
 function New-TestApp([string]$source, [string]$folder) {
     $target = Join-Path $folder 'app'
     [void][IO.Directory]::CreateDirectory((Join-Path $target 'assets'))
-    foreach ($file in 'Palettes.cs','Picker.cs','Picker.xaml','Manager.xaml','windows.ps1','monitor.ps1','legacy-theme-ids.sha256') {
+    foreach ($file in 'Palettes.cs','Picker.cs','Picker.xaml','Manager.xaml','windows.ps1','monitor.ps1') {
         Copy-Item -LiteralPath (Join-Path $source $file) -Destination $target
     }
     $items = @(New-TestPair 'Vanilla') + @(New-TestPair 'Apple')

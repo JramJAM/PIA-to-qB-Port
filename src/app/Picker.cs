@@ -48,6 +48,8 @@ public sealed class Appearance
         var open = (Button)window.FindName("PaletteButton");
         open.Click += delegate
         {
+            Library.Reload();
+            Refresh();
             var picker = new Picker(this);
             Show(main, picker.Dialog);
             open.Focus();
@@ -189,6 +191,7 @@ public sealed class Appearance
     {
         const string key = @"HKEY_CURRENT_USER\Software\Microsoft\";
         bool contrast = SystemParameters.HighContrast;
+        var previous = active;
         active = contrast ? null : Library.Selected;
         scale = Math.Max(100, Convert.ToInt32(Registry.GetValue(key + "Accessibility", "TextScaleFactor", 100))) / 100.0;
         Dark = contrast ? Lum(SystemColors.WindowColor) < .3 : active != null ? active.Dark :
@@ -200,7 +203,7 @@ public sealed class Appearance
         string next = string.Join("|", contrast, accent, scale, Dark, SystemColors.WindowColor,
             SystemColors.WindowTextColor, SystemColors.HighlightTextColor, Library.Mode, Library.Warning,
             SystemParameters.ClientAreaAnimation, Library.Themes.Length, Library.Selected == null ? null : Library.Selected.Id);
-        if (next == signature) return;
+        if (next == signature && previous == active) return;
         signature = next;
         if (active == null) SystemPalette(contrast, accent);
         else PaletteColors();
@@ -567,7 +570,7 @@ internal sealed class Manager
         pending = theme;
         bool linked = library.Partner(theme) != null;
         var prompt = (TextBlock)Dialog.FindName("Prompt");
-        prompt.Text = removal ? "Remove " + theme.Label + " from your color themes?" +
+        prompt.Text = removal ? "Remove " + theme.Label + " from " + library.SourceName(theme) + "?" +
             (theme == library.Selected ? " This will restore System Default." : "") : "Export " + theme.Label;
         prompt.ToolTip = prompt.Text;
         Button("Remove").Visibility = removal ? Visibility.Visible : Visibility.Collapsed;

@@ -10,7 +10,7 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
-from palettes import Library, colors, filename
+from palettes import CollectionError, Library, colors, filename
 
 
 def column(spacing=6, margin=0):
@@ -185,6 +185,8 @@ class Appearance:
 
     def show_picker(self, *_):
         if self.picker is None:
+            self.library.reload()
+            self.update()
             self.picker = Picker(self)
             self.picker.connect("unrealize", self._closed)
         self.picker.present()
@@ -277,8 +279,8 @@ class Appearance:
         suffix = " High contrast takes priority." if self.high else ""
         describe(self.toggle, f"{'Dark' if self.dark else 'Light'} mode ({label}). Click to switch to {target}. "
                  "Right-click or Shift-click to restore System Default." + suffix)
-        self.message = library.error or library.warning or (label + " selected." + suffix)
-        self.status.set_text(library.error or library.warning or (label + suffix))
+        self.message = library.warning or (label + " selected." + suffix)
+        self.status.set_text(library.warning or (label + suffix))
         self.status.set_tooltip_text(self.message)
         if self.picker:
             self.picker.refresh()
@@ -600,8 +602,8 @@ class Manager(Dialog):
         self.chooser = self.confirmation = None
         self.layout.append(text("Your themes", "title-2"))
         hint = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
-                         label="Add a JSON theme or collection. PIA to qB Port skips existing IDs "
-                               "and leaves the original file unchanged.")
+                         label="Imports go to User Themes.json. A personal theme with the same ID "
+                               "takes priority over an installed theme.")
         self.layout.append(hint)
         actions = Gtk.Box(spacing=8)
         self.add = command("Add themes…", lambda: self.choose("add"), primary=True)
@@ -611,7 +613,7 @@ class Manager(Dialog):
         self.rows = column()
         scroll = Gtk.ScrolledWindow(child=self.rows, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                     min_content_height=70, vexpand=True)
-        scroll.update_property([Gtk.AccessibleProperty.LABEL], ["Imported themes"])
+        scroll.update_property([Gtk.AccessibleProperty.LABEL], ["Installed and personal themes"])
         self.layout.append(scroll)
         self.layout.append(self.status)
         close = command("Close", self.close)
@@ -619,7 +621,7 @@ class Manager(Dialog):
         close.set_size_request(88, -1)
         self.layout.append(close)
         self.populate()
-        self.feedback(self.library.error or self.library.warning or "")
+        self.feedback(self.library.warning)
         self.set_focus(self.add)
 
     def populate(self):
@@ -635,7 +637,8 @@ class Manager(Dialog):
             identifier = text(theme["appearance"].title() + " · " + display(theme["id"]), "palette-id", True)
             identifier.add_css_class("dim-label")
             caption.append(identifier)
-            caption.set_tooltip_text(title(theme) + "\n" + display(theme["id"]))
+            caption.set_tooltip_text(title(theme) + "\n" + display(theme["id"]) +
+                                     "\n" + self.library.owner(theme).path.name)
             row.append(caption)
             if self.library.partner(theme):
                 export = Gtk.MenuButton(label="Export…")
@@ -660,7 +663,8 @@ class Manager(Dialog):
 
     def confirm(self, theme):
         active = self.library.selected is theme
-        detail = display(theme["id"]) + "\nThe original file stays unchanged."
+        source = self.library.owner(theme).path.name
+        detail = display(theme["id"]) + f"\nThis removes the theme from {source}."
         if active:
             detail += " PIA to qB Port will use System Default."
         dialog = Gtk.MessageDialog(transient_for=self, modal=True, destroy_with_parent=True,
@@ -682,8 +686,10 @@ class Manager(Dialog):
                 self.app.update()
                 self.populate()
                 self.feedback("Theme removed." + (" System Default selected." if active else ""))
+            except CollectionError as exc:
+                self.feedback(str(exc))
             except (ValueError, OSError):
-                self.feedback("Could not remove theme. Check the library and reopen Settings.")
+                self.feedback("Could not remove theme. Check the library and reopen Color themes.")
             self.add.grab_focus()
 
         dialog.connect("response", response)
@@ -738,6 +744,8 @@ class Manager(Dialog):
             else:
                 self.library.export(path, mode, theme)
                 self.feedback("Exported both variants separately." if mode == "split" else "Exported themes.")
+        except CollectionError as exc:
+            self.feedback(str(exc))
         except FileExistsError:
             self.feedback("A file already exists. Choose another name or folder.")
         except (ValueError, OSError):

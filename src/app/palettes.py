@@ -2,7 +2,8 @@
 
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
-import hashlib
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,8 +12,7 @@ import stat
 import tempfile
 
 BUNDLE = Path(__file__).resolve().parent / "assets" / "JAM Themes.json"
-LEGACY_IDS = Path(__file__).resolve().with_name("legacy-theme-ids.sha256")
-HISTORY = "piaOfferedThemeIds"
+USER_THEMES = "User Themes.json"
 MAX_BYTES = 16 * 1024 * 1024
 SOURCE = "https://github.com/JramJAM"
 SWATCHES = ("s1", "s2", "s3", "s4", "s5")
@@ -142,10 +142,8 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
-def encode(document, *, private=False):
+def encode(document):
     data = _normalize(deepcopy(document))
-    if not private:
-        data.pop(HISTORY, None)
     raw = _json({"Source": SOURCE, **data}).encode("utf-8")
     if len(raw) > MAX_BYTES:
         raise ValueError("The collection exceeds 16 MiB.")
@@ -174,15 +172,37 @@ def _stage(path, raw):
     return Path(temp.name)
 
 
-def _save(path, raw, expected):
+class CollectionError(ValueError):
+    """An actionable, path-free message for the theme manager."""
+
+
+def _save(path, raw, expected, guard=None):
+    # Serialize the final check and replace across app windows. Lock the
+    # directory so the lock survives file replacement without a sidecar.
+    if path.parent.is_symlink():
+        raise CollectionError("Choose the original folder instead of a symbolic link.")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.parent.stat().st_mode & 0o222:
+        raise PermissionError()
     temp = _stage(path, raw)
     try:
-        if expected is None:
-            os.link(temp, path)  # Atomic publication without clobbering another writer.
-        else:
-            if _read(path) != expected or not path.stat().st_mode & 0o222:
-                raise ValueError("File changed or read-only. Reopen Settings.")
-            temp.replace(path)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if guard:
+                guard()
+            if expected is None:
+                os.link(temp, path)
+            else:
+                mode = path.stat().st_mode
+                if not mode & 0o222 or not os.access(path, os.W_OK):
+                    raise PermissionError()
+                temp.chmod(mode & 0o777)
+                if _read(path) != expected:
+                    raise CollectionError(f"{path.name} changed. Reopen Color themes before editing.")
+                temp.replace(path)
+        finally:
+            os.close(fd)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -191,7 +211,6 @@ def profile():
     config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
     if not config.is_absolute():
         config = Path.home() / ".config"
-    # A separate version boundary intentionally leaves every legacy file untouched.
     return config / "PIA to qB Port" / "appearance-v1"
 
 
@@ -207,50 +226,66 @@ def colors(theme):
     return {role: theme["swatches"][theme["roles"][role]] for role in ROLES}
 
 
-def _fingerprint(theme):
-    return hashlib.sha256(theme["id"].casefold().encode("utf-8")).hexdigest()
+class _Collection:
+    """An independent file snapshot. A failed read never becomes a writable empty file."""
 
+    def __init__(self, path):
+        self.path = path
+        self.original = self.error = None
+        self.document = {"themes": []}
+        try:
+            if path.parent.is_symlink():
+                raise ValueError()
+            self.original = _read(path)
+            self.document = decode(self.original)
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError):
+            self.error = f"Cannot read {path.name}. Repair the file and reopen Color themes."
 
-def _history(document):
-    # Only profiles created before update tracking need the old ID fingerprints.
-    if HISTORY in document:
-        values = document[HISTORY]
-    else:
-        values = _read(LEGACY_IDS).decode("ascii").splitlines()
-        if not values:
-            raise ValueError("Missing legacy theme IDs.")
-    if not isinstance(values, list) or any(not isinstance(v, str) or not re.fullmatch(r"[a-f0-9]{64}", v)
-                                           for v in values):
-        raise ValueError("Invalid theme update history.")
-    return set(values)
+    def check_current(self):
+        # A personal override created in another window can change the owner.
+        try:
+            raw = _read(self.path)
+        except FileNotFoundError:
+            raw = None
+        except (ValueError, OSError):
+            if self.error:
+                return
+            raise
+        if self.path.parent.is_symlink() or raw != self.original:
+            raise CollectionError(f"{self.path.name} changed. Reopen Color themes before editing.")
+
+    def save(self, themes, guard=None):
+        if self.error:
+            raise CollectionError(self.error)
+        document = {**self.document, "themes": themes}
+        raw = encode(document)
+        try:
+            _save(self.path, raw, self.original, guard)
+        except (FileNotFoundError, FileExistsError, BlockingIOError) as exc:
+            raise CollectionError(f"{self.path.name} changed or is busy. Reopen Color themes.") from exc
+        except OSError as exc:
+            if isinstance(exc, PermissionError) or exc.errno == errno.EROFS:
+                raise CollectionError(f"{self.path.name} or its folder is read-only.") from exc
+            raise
+        self.document, self.original = document, raw
 
 
 class Library:
     def __init__(self):
         folder = profile()
-        self.path, self.preference = folder / "color-themes.json", folder / "appearance.dat"
+        self.path, self.preference = folder / USER_THEMES, folder / "appearance.dat"
+        self.reload()
+
+    def reload(self):
+        self.defaults = _Collection(BUNDLE)
+        self.personal = _Collection(self.path)
+        self._merge()
         self.selection = "System"
-        self.original = self.saved = self.error = self.warning = None
-        self.document = {"themes": []}
-        self.offered = set()
+        self.saved = self.notice = None
         try:
-            if folder.is_symlink():
-                raise ValueError()
-            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            try:
-                raw = _read(self.path)
-            except FileNotFoundError:
-                pass
-            else:
-                self.document = decode(raw)
-                self.original = raw
-                self.offered = _history(self.document)
-            self._update_bundle()
-        except (ValueError, OSError):
-            self.error = "Cannot load or save color themes. Check JAM Themes.json and color-themes.json, then reopen Settings."
-        self._index()
-        try:
-            if folder.is_symlink():
+            if self.preference.parent.is_symlink():
                 raise ValueError()
             self.saved = _read(self.preference)
             value = self.saved.decode("utf-8")
@@ -263,34 +298,27 @@ class Library:
         except FileNotFoundError:
             pass
         except (ValueError, OSError):
-            self.warning = "The selected appearance is unavailable. Using System Default."
-
-    def _update_bundle(self):
-        try:
-            bundle = decode(_read(BUNDLE))
-        except (OSError, ValueError):
-            self.warning = "Cannot read JAM Themes.json. Restore the file and reopen Settings."
-            return
-        if self.original is None:
-            bundle.pop(HISTORY, None)
-            self.document = bundle
-            themes = self.themes
-        else:
-            existing = {theme["id"].casefold() for theme in self.themes}
-            themes = self.themes + [theme for theme in bundle["themes"]
-                                    if theme["id"].casefold() not in existing
-                                    and _fingerprint(theme) not in self.offered]
-        self.offered.update(map(_fingerprint, bundle["themes"]))
-        self.offered.update(map(_fingerprint, self.themes))
-        if len(themes) != len(self.themes) or self.document.get(HISTORY) != sorted(self.offered):
-            self._commit(themes)
+            self.notice = "The selected appearance is unavailable. Using System Default."
 
     @property
-    def themes(self):
-        return self.document["themes"]
+    def warning(self):
+        return " ".join(filter(None, (self.defaults.error, self.personal.error, self.notice)))
 
-    def _index(self):
-        self.index = {t["id"].casefold(): t for t in self.themes}
+    def _merge(self):
+        self.index = {}
+        self.owners = {}
+        for source in (self.defaults, self.personal):
+            for item in source.document["themes"]:
+                key = item["id"].casefold()
+                self.index[key] = item
+                self.owners[key] = source
+        self.themes = sorted(self.index.values(), key=lambda t: t["name"].casefold())
+
+    def owner(self, theme):
+        key = theme["id"].casefold()
+        if self.index.get(key) is not theme:
+            raise CollectionError("Choose a theme in the current library.")
+        return self.owners[key]
 
     @property
     def selected(self):
@@ -318,64 +346,65 @@ class Library:
     def choose(self, selection):
         self.selection = selection
         try:
-            if self.path.parent.is_symlink():
-                raise ValueError()
             raw = selection.encode()
             _save(self.preference, raw, self.saved)
             self.saved = raw
-            self.warning = None
+            self.notice = None
         except (OSError, ValueError):
-            self.warning = "Could not remember the appearance. It applies only to this session."
-
-    def _commit(self, themes):
-        if self.error:
-            raise ValueError(self.error)
-        if self.path.parent.is_symlink():
-            raise ValueError("Reopen Settings before editing this library.")
-        offered = self.offered.union(map(_fingerprint, self.themes), map(_fingerprint, themes))
-        document = {**self.document, "themes": themes, HISTORY: sorted(offered)}
-        raw = encode(document, private=True)
-        _save(self.path, raw, self.original)
-        self.document, self.original = document, raw
-        self.offered = offered
-        self._index()
+            self.notice = "Could not remember the appearance. It applies only to this session."
 
     def add(self, path):
+        if self.personal.error:
+            raise CollectionError(self.personal.error)
         incoming = decode(_read(path), single=True)["themes"]
-        new = [t for t in incoming if t["id"].casefold() not in self.index]
+        personal = self.personal.document["themes"]
+        known = {item["id"].casefold() for item in personal}
+        # Identical defaults stay installed only. A distinct personal version
+        # takes priority without modifying or duplicating the installed file.
+        new = [t for t in incoming if t["id"].casefold() not in known
+               and t != self.index.get(t["id"].casefold())]
         if new:
-            self._commit(self.themes + new)
+            self.personal.save(personal + new)
+            self._merge()
         return len(new), len(incoming) - len(new)
 
     def remove(self, theme):
         active = self.selected is theme
-        self._commit([t for t in self.themes if t is not theme])
+        source = self.owner(theme)
+        guard = self.personal.check_current if source is self.defaults else None
+        source.save([t for t in source.document["themes"] if t is not theme], guard)
+        self._merge()
         if active:
             self.choose("System")
 
     def export(self, destination, mode, theme=None):
-        if self.error:
-            raise ValueError(self.error)
+        document = {**self.defaults.document, **self.personal.document}
         if mode == "whole":
             items = self.themes
         elif mode == "single":
             items = [theme]
+            document = self.owner(theme).document
         else:
             other = self.partner(theme)
             if not other or mode not in ("pair", "split"):
                 raise ValueError("Choose a linked pair.")
             items = sorted((theme, other), key=lambda t: t["appearance"] == "dark")
+            if self.owner(theme) is self.owner(other):
+                document = self.owner(theme).document
         if mode != "split":
-            _save(destination, encode({**self.document, "themes": items}), None)
-            return
-        shared = items[0]["name"].casefold() == items[1]["name"].casefold()
-        files = {}
-        for item in items:
-            suffix = " " + item["appearance"].title() if shared else ""
-            target = destination / filename(item["name"] + suffix)
+            files = {destination: encode({**document, "themes": items})}
+        else:
+            shared = items[0]["name"].casefold() == items[1]["name"].casefold()
+            files = {}
+            for item in items:
+                suffix = " " + item["appearance"].title() if shared else ""
+                target = destination / filename(item["name"] + suffix)
+                files[target] = encode({**self.owner(item).document, "themes": [item]})
+        for target in files:
+            if target.resolve() in (self.path.resolve(), BUNDLE.resolve()):
+                raise CollectionError("Choose a file outside the installed and personal collections.")
             if target.exists() or target.is_symlink():
-                raise FileExistsError("Choose a different folder.")
-            files[target] = encode({**self.document, "themes": [item]})
+                raise FileExistsError("Choose a different destination.")
         staged = {}
         try:
             for path, data in files.items():

@@ -18,8 +18,7 @@ WINDOWS = os.name == "nt"
 SOURCE = Path(__file__).resolve().parents[1] / "src" / ("PIA to qB Port.bat" if WINDOWS else "PIA to qB Port")
 SUPPORT = SOURCE.parent / "app"
 PLATFORM = "windows.ps1" if WINDOWS else "linux.ps1"
-THEME_FILES = ("legacy-theme-ids.sha256",) + (
-    ("Palettes.cs", "Picker.cs", "Picker.xaml", "Manager.xaml") if WINDOWS else ("palettes.py", "picker.py"))
+THEME_FILES = ("Palettes.cs", "Picker.cs", "Picker.xaml", "Manager.xaml") if WINDOWS else ("palettes.py", "picker.py")
 # Allow cold PowerShell, WPF and compiler startup on busy build machines.
 # The application's PIA and Web UI deadlines remain part of the tests.
 PROCESS_TIMEOUT = 60
@@ -419,7 +418,9 @@ foreach ($line in $text.Split([Environment]::NewLine.ToCharArray())) {
 $folder = Join-Path $env:TEMP 'report'
 [void][IO.Directory]::CreateDirectory($folder)
 $pref = Join-Path $folder 'appearance.dat'
-$file = Join-Path $folder 'color-themes.json'
+$appearanceFolder = $folder
+$file = Join-Path $folder 'User Themes.json'
+$reportCatalog = Join-Path $env:TEMP 'JAM Themes.json'
 [IO.File]::WriteAllText($pref, 'System')
 if (Get-ReportStyle $folder) { throw 'System should keep the terminal palette' }
 [IO.File]::WriteAllText($pref, 'Dark')
@@ -427,13 +428,32 @@ $style = Get-ReportStyle $folder
 if (!$style.Text.Contains('48;2;32;32;32;38;2;255;255;255m')) { throw 'Dark report' }
 [IO.File]::WriteAllText($pref, 'theme:test')
 $json = '{"themes":[{"id":"test","roles":{"appBackground":"s2","primaryText":"s1","graphicAccent":"s3"},"swatches":{"s1":"#111111","s2":"#111111","s3":"#77EEFF"}}]}'
-[IO.File]::WriteAllText($file, $json)
+[IO.File]::WriteAllText((Join-Path $folder 'color-themes.json'), $json)
+if (Get-ReportStyle $folder) { throw 'Obsolete combined library was read' }
+$stamp = Get-ReportStamp
+[IO.File]::WriteAllText($reportCatalog, $json)
+if (!$stamp -or (Get-ReportStamp) -eq $stamp) { throw 'Catalog change missed' }
 $style = Get-ReportStyle $folder
 if (!$style.Text.Contains('17;17;17;38;2;255;255;255m') -or !$style.Accent.Contains('119;238;255m') -or
     $style.End -ne "$([char]27)[0m") { throw 'Role lookup, contrast or reset' }
+$stamp = Get-ReportStamp
+$personal = $json.Replace('"test"', '"TEST"').Replace('#77EEFF', '#EEEE77')
+[IO.File]::WriteAllText($file, $personal)
+if ((Get-ReportStamp) -eq $stamp) { throw 'Personal change missed' }
+if (!(Get-ReportStyle $folder).Accent.Contains('238;238;119m')) { throw 'Personal override' }
+[IO.File]::WriteAllText($reportCatalog, 'broken')
+if (!(Get-ReportStyle $folder).Accent.Contains('238;238;119m')) { throw 'Broken default blocked personal' }
+[IO.File]::Delete($reportCatalog)
+if (!(Get-ReportStyle $folder).Accent.Contains('238;238;119m')) { throw 'Missing default blocked personal' }
 [IO.File]::WriteAllText($file, $json.Replace('#77EEFF', 'invalid'))
 if (Get-ReportStyle $folder) { throw 'Unsafe color' }
-""")
+[IO.File]::WriteAllText($reportCatalog, $json)
+if (!(Get-ReportStyle $folder).Accent.Contains('119;238;255m')) { throw 'Invalid override hid default' }
+[IO.File]::WriteAllText($file, 'broken')
+if (!(Get-ReportStyle $folder).Accent.Contains('119;238;255m')) { throw 'Broken personal blocked default' }
+[IO.File]::WriteAllText($reportCatalog, '{"themes":[]}')
+if (Get-ReportStyle $folder) { throw 'Missing selection should keep the terminal palette' }
+""", replacements=[("[Windows.SystemParameters]::HighContrast", "$false")])
 
     @unittest.skipUnless(WINDOWS, "Windows WPF")
     def test_settings_reflow(self):
@@ -747,6 +767,11 @@ assert json.loads(input())['Saved']
         if not external:
             self.assertEqual(catalog.read_bytes(), (SUPPORT / "assets/JAM Themes.json").read_bytes())
         self.assertEqual(list((app / "assets").iterdir()), [catalog])
+        excluded = {"user themes.json", "color-themes.json", "appearance.dat", "legacy-theme-ids.sha256"}
+        for path in folder.rglob("*"):
+            self.assertNotIn(path.name.casefold(), excluded)
+            if path.name.casefold() == "jam themes.json":
+                self.assertEqual(path, catalog)
         self.assertIsInstance(json.loads(catalog.read_text(encoding="utf-8-sig"))["themes"], list)
         for name in THEME_FILES:
             source = (app / name).read_bytes()

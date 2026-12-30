@@ -90,23 +90,60 @@ class SettingsTests(unittest.TestCase):
         self.addCleanup(dialog.destroy)
         return app, dialog
 
-    def test_reopen_settings_after_catalog_replacement(self):
-        app = self.window.appearance
+    def test_picker_reloads_both_sources_and_preserves_preview(self):
+        app, dialog = self.open_picker()
         app.choose("theme:birch-dark")
         app.library.remove(app.library.index["cedar-light"])
-        self.window.destroy()
+        self.assertFalse(app.library.path.exists())
+        dialog.close()
         palettes.BUNDLE.write_text(json.dumps({"themes": sample_pair("Cedar") + sample_pair("Willow")}))
-        self.window = settings.SettingsWindow(self.initial, self.reader, self.writer, GLib.MainLoop())
-        self.addCleanup(self.window.destroy)
+        app.library.path.write_text(json.dumps({"themes": sample_pair("Birch")}))
         app, dialog = self.open_picker()
         self.assertEqual(app.library.selection, "theme:birch-dark")
-        self.assertNotIn("cedar-light", app.library.index)
-        card = next(c for c in dialog.cards[1:] if c.current["name"] == "Willow")
+        self.assertIn("cedar-light", app.library.index)
+        self.assertEqual([c.current["name"] for c in dialog.cards[1:]], ["Birch", "Cedar", "Willow"])
+        card = dialog.cards[-1]
         self.assertEqual(card.current["id"], "willow-dark")
         card.variant.emit("clicked")
         self.assertEqual(card.current["id"], "willow-light")
         self.assertEqual(app.library.selection, "theme:birch-dark")
+        dialog.close()
+        palettes.BUNDLE.unlink()
+        app, dialog = self.open_picker()
+        self.assertEqual(len(dialog.cards), 2)
+        self.assertTrue(dialog.cards[1].button.get_active())
+        dialog.close()
+        app.library.path.unlink()
+        app, dialog = self.open_picker()
+        self.assertEqual(len(dialog.cards), 1)
+        self.assertTrue(dialog.cards[0].button.get_active())
+        self.assertEqual(app.library.selection, "System")
+        app.switch()
+        self.assertIn(app.library.selection, ("Light", "Dark"))
         self.assertEqual(self.writer.getvalue(), b"")
+
+    def test_manager_independent_deletes_and_read_only_warning(self):
+        app, dialog = self.open_picker()
+        dialog.manage.emit("clicked")
+        manager = dialog.manager
+        self.addCleanup(manager.destroy)
+        first = app.library.themes[0]
+        palettes.BUNDLE.chmod(0o444)
+        manager.confirm(first)
+        self.assertIn("JAM Themes.json", manager.confirmation.props.secondary_text)
+        manager.confirmation.response(Gtk.ResponseType.ACCEPT)
+        self.assertIn("read-only", manager.status.get_text())
+        self.assertFalse(app.library.path.exists())
+        self.assertIs(app.library.themes[0], first)
+        imported = palettes.BUNDLE.parent / "import.json"
+        imported.write_text(json.dumps({"themes": sample_pair("Amber")}))
+        manager.transfer("add", imported)
+        self.assertEqual(dialog.cards[1].current["name"], "Amber")
+        manager.confirm(app.library.themes[0])
+        self.assertIn("User Themes.json", manager.confirmation.props.secondary_text)
+        manager.confirmation.response(Gtk.ResponseType.ACCEPT)
+        self.assertEqual(len(palettes.decode(app.library.path.read_bytes())["themes"]), 1)
+        self.assertEqual(len(palettes.decode(palettes.BUNDLE.read_bytes())["themes"]), 4)
 
     def test_picker_preview_apply_keys_and_reopen(self):
         app, dialog = self.open_picker()

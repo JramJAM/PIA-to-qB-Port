@@ -9,7 +9,7 @@
  <DockPanel Margin="20">
   <StackPanel DockPanel.Dock="Top" x:Name="Commands">
    <TextBlock Text="Your themes" FontSize="{DynamicResource TitleSize}" FontWeight="SemiBold"/>
-   <TextBlock Text="Add a JSON theme or collection. PIA to qB Port skips existing IDs and leaves the original file unchanged."
+   <TextBlock Text="Imports go to User Themes.json. A personal theme with the same ID takes priority over an installed theme."
               TextWrapping="Wrap" Foreground="{DynamicResource Muted}" Margin="0,4,0,12"/>
    <WrapPanel><Button x:Name="Add" HorizontalAlignment="Left" Tag="Primary" Content="Add themes…"
            TabIndex="0" Margin="0,0,8,12" Padding="12,7"/>

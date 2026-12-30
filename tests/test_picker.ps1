@@ -95,14 +95,34 @@ function Inspect-Settings {
             return
         }
         if ($reopen) {
-            Test-Condition ($library.Themes.Length -eq ($variantCount - 1) -and !$library.Selected) 'Removal did not persist'
-            Test-Condition ($library.Themes[-1].Id -eq 'Willow-dark' -and 'Apple-dark' -notin $library.Themes.Id) 'Catalog replacement'
+            Test-Condition ($library.Themes.Length -eq $variantCount -and !$library.Selected) 'Restored default missing'
+            Test-Condition ($library.Themes[-1].Id -eq 'Willow-dark' -and 'Apple-dark' -in $library.Themes.Id) 'Catalog replacement'
             Invoke-Dialog $window $open {
                 param($picker)
                 $newCard = $picker.FindName('Choices').Children | Where-Object { $_.DataContext.Name -eq 'Willow' }
                 $before = $newCard.DataContext.Mode
                 Invoke-Click $newCard.FindName('Switch')
                 Test-Condition ($before -ne $newCard.DataContext.Mode -and !$library.Selected) 'Updated pair preview'
+            }
+            $jsonPath = Join-Path $appFolder 'assets\JAM Themes.json'
+            $replacement = @(New-TestPair 'Orchid')
+            [IO.File]::WriteAllText($jsonPath, (ConvertTo-Json @{themes=$replacement} -Depth 10))
+            Invoke-Dialog $window $open {
+                param($picker)
+                $cards = $picker.FindName('Choices').Children
+                Test-Condition ($cards.Count -eq 2 -and $cards[1].DataContext.Name -eq 'Orchid') 'Picker did not reload'
+                Invoke-Click $cards[1].FindName('Option')
+            }
+            $name = $library.Selected.Id
+            foreach ($item in $replacement) { $item.name = 'New name'; $item.swatches.s1 = '#13579B' }
+            [IO.File]::WriteAllText($jsonPath, (ConvertTo-Json @{themes=$replacement} -Depth 10))
+            Invoke-Dialog $window $open {
+                param($picker)
+                Test-Condition ($library.Selected.Id -eq $name -and $library.Selected.Name -eq 'New name') 'Selected name stale'
+                if (![Windows.SystemParameters]::HighContrast) {
+                    Test-Condition ($window.Background.ToString() -eq '#FF13579B') 'Selected color stale'
+                }
+                Invoke-Click $picker.FindName('Choices').Children[0].FindName('Option')
             }
             # Exercise a pair whose preview changes alphabetical position.
             # A deliberately monochrome variant must not hide the reset control.
@@ -218,7 +238,7 @@ function Inspect-Settings {
                 }
                 Send-Key $manager Escape
                 Invoke-Click $row.FindName('Request')
-                Test-Condition (!$rows.IsEnabled -and $manager.FindName('Prompt').Text.Contains('System Default')) 'Removal confirmation'
+                Test-Condition (!$rows.IsEnabled -and $manager.FindName('Prompt').Text.Contains('JAM Themes.json') -and $manager.FindName('Prompt').Text.Contains('System Default')) 'Removal confirmation'
                 Send-Key $manager Escape
                 Test-Condition ($rows.IsEnabled -and $library.Themes.Length -eq $variantCount) 'Cancel removal'
                 Invoke-Click $row.FindName('Request')

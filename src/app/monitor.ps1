@@ -176,6 +176,35 @@ function Clear-Report {
     try { [Console]::Clear() } catch [IO.IOException] { }
 }
 
+function Get-ReportColors([string]$path, [string]$id) {
+    # Look up only the three terminal roles. An unreadable source must not hide the other one.
+    try {
+        $file = [IO.FileInfo]::new($path)
+        if (!$file.Exists -or $file.Length -gt 16MB -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+        $options = @{}
+        if ($IsLinux) { $options.DateKind = 'String'; $options.AsHashtable = $true }
+        $doc = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file.FullName)) @options
+        if ($doc.themes -isnot [array]) { return }
+        $theme = $null
+        foreach ($item in $doc.themes) {
+            if ($item.id -is [string] -and $item.id.Equals($id, [StringComparison]::OrdinalIgnoreCase)) {
+                if ($theme) { return }
+                $theme = $item
+            }
+        }
+        if (!$theme) { return }
+        $colors = @()
+        foreach ($role in 'appBackground','primaryText','graphicAccent') {
+            $key = $theme.roles.$role
+            if ($key -isnot [string] -or $key -cnotmatch '\As[1-5]\z') { return }
+            $hex = $theme.swatches.$key
+            if ($hex -isnot [string] -or $hex -notmatch '\A#[0-9a-f]{6}\z') { return }
+            $colors += $hex
+        }
+        return $colors
+    } catch { return }
+}
+
 function Get-ReportStyle([string]$folder) {
     # Only emit numeric SGR sequences. Never interpolate text from an imported file.
     try {
@@ -185,21 +214,14 @@ function Get-ReportStyle([string]$folder) {
         if ($choice -ceq 'Dark') { $bg = '#202020'; $fg = '#FFFFFF'; $accent = '#76B9ED' }
         elseif ($choice -ceq 'Light') { $bg = '#FCFCFC'; $fg = '#191919'; $accent = '#005A9E' }
         elseif ($choice.StartsWith('theme:', [StringComparison]::Ordinal)) {
-            $file = [IO.FileInfo]::new([IO.Path]::Combine($folder, 'color-themes.json'))
-            if (!$file.Exists -or $file.Length -gt 16MB) { return }
-            $options = @{}
-            if ($IsLinux) { $options.DateKind = 'String'; $options.AsHashtable = $true }
-            $doc = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file.FullName)) @options
-            $theme = $doc.themes | Where-Object { $_.id -ceq $choice.Substring(6) } | Select-Object -First 1
-            if (!$theme) { return }
-            $bg,$fg,$accent = foreach ($role in 'appBackground','primaryText','graphicAccent') {
-                $key = $theme.roles.$role
-                if ($key -isnot [string] -or $key -cnotmatch '\As[1-5]\z') { throw 'Invalid role' }
-                $theme.swatches.$key
-            }
+            $id = $choice.Substring(6)
+            if (!$id.Trim()) { return }
+            $colors = Get-ReportColors ([IO.Path]::Combine($folder, 'User Themes.json')) $id
+            if (!$colors) { $colors = Get-ReportColors $reportCatalog $id }
+            if (!$colors) { return }
+            $bg,$fg,$accent = $colors
         } else { return }
         $rgb = foreach ($hex in $bg,$fg,$accent) {
-            if ($hex -isnot [string] -or $hex -notmatch '\A#[0-9a-f]{6}\z') { throw 'Invalid color' }
             ,@(1,3,5 | ForEach-Object { [Convert]::ToInt32($hex.Substring($_, 2), 16) })
         }
         $light = foreach ($color in $rgb) {
@@ -225,8 +247,12 @@ function Get-ReportStamp {
     try {
         if (!$IsLinux -and [Windows.SystemParameters]::HighContrast) { return }
         $pref = [IO.Path]::Combine($appearanceFolder, 'appearance.dat')
-        $library = [IO.Path]::Combine($appearanceFolder, 'color-themes.json')
-        return "$([IO.File]::GetLastWriteTimeUtc($pref).Ticks)/$([IO.File]::GetLastWriteTimeUtc($library).Ticks)"
+        $personal = [IO.Path]::Combine($appearanceFolder, 'User Themes.json')
+        $stamps = foreach ($path in $pref,$personal,$reportCatalog) {
+            $file = [IO.FileInfo]::new($path)
+            if ($file.Exists) { "$($file.LastWriteTimeUtc.Ticks)-$($file.Length)" } else { 'missing' }
+        }
+        return $stamps -join '/'
     } catch { return }
 }
 
@@ -402,6 +428,8 @@ try {
         ($env:WT_SESSION -or $env:COLORTERM -in 'truecolor','24bit')) {
         try {
             if (!$IsLinux) { Add-Type -AssemblyName PresentationFramework }
+            $support = if ($IsLinux) { $PSScriptRoot } else { [IO.Path]::Combine([IO.Path]::GetDirectoryName($env:PIA_QB_SELF), 'app') }
+            $reportCatalog = [IO.Path]::Combine($support, 'assets', 'JAM Themes.json')
             $appearanceFolder = [IO.Path]::Combine([IO.Path]::GetDirectoryName($settingsPath), 'appearance-v1')
         } catch { }
     }

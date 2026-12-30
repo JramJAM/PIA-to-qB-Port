@@ -6,7 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
+using System.Threading;
 using System.Text;
 using System.Text.RegularExpressions;
 using Map = System.Collections.Generic.Dictionary<string, object>;
@@ -348,17 +348,93 @@ namespace Pia
     public sealed class PaletteLibrary
     {
         private static readonly StringComparer Same = StringComparer.OrdinalIgnoreCase;
-        private readonly string library, preference;
-        private const string HistoryKey = "piaOfferedThemeIds";
-        private Map collection = new Map();
-        private HashSet<string> offered = new HashSet<string>(StringComparer.Ordinal);
-        private byte[] original, savedPreference;
-        private string unavailable, warning, catalogWarning;
-        private Dictionary<string, Palette> index = new Dictionary<string, Palette>(Same);
+        private readonly string preference;
+        private readonly Collection defaults, personal;
+        private byte[] savedPreference;
+        private string warning;
+        private readonly Dictionary<string, Palette> index = new Dictionary<string, Palette>(Same);
         public Palette[] Themes { get; private set; }
         public Palette Selected { get; private set; }
         public string Mode { get; private set; }
-        public string Warning { get { return unavailable ?? warning ?? catalogWarning; } }
+        public string Warning
+        {
+            get
+            {
+                var messages = new[] { warning, defaults.Error, personal.Error }.Where(m => m != null);
+                return messages.Any() ? string.Join(" ", messages) : null;
+            }
+        }
+
+        // Keep each file's original bytes and metadata separate. The picker is
+        // only a view, and is never serialized back to either source as a whole.
+        private sealed class Collection
+        {
+            public readonly string FilePath;
+            public Map Metadata;
+            public Dictionary<string, Palette> Records;
+            public string Error;
+            private byte[] original;
+
+            public Collection(string path) { FilePath = Path.GetFullPath(path); }
+
+            private byte[] Snapshot()
+            {
+                RejectLink(Path.GetDirectoryName(Path.GetDirectoryName(FilePath)));
+                RejectLink(Path.GetDirectoryName(FilePath));
+                try { return ReadFile(FilePath); }
+                catch (FileNotFoundException) { return null; }
+                catch (DirectoryNotFoundException) { return null; }
+            }
+
+            public void Load()
+            {
+                original = null;
+                Error = null;
+                Metadata = new Map();
+                Records = new Dictionary<string, Palette>(Same);
+                try
+                {
+                    original = Snapshot();
+                    if (original == null) return;
+                    Metadata = ThemeJson.Parse(original, false);
+                    Records = Entries(Metadata).ToDictionary(t => t.Id, Same);
+                }
+                catch (Exception ex)
+                {
+                    if (!FileError(ex)) throw;
+                    Error = "Cannot read " + Path.GetFileName(FilePath) + ". Repair it and reopen Color themes.";
+                }
+            }
+
+            public void CheckCurrent()
+            {
+                byte[] now;
+                try { now = Snapshot(); }
+                catch (Exception ex)
+                {
+                    if (Error == null || !FileError(ex)) throw;
+                    return; // An unreadable sibling is still unavailable.
+                }
+                if (original == null ? now != null : now == null || !original.SequenceEqual(now))
+                    throw new IOException(Path.GetFileName(FilePath) + " changed on disk. Reopen Color themes.");
+            }
+
+            public void Save(Palette[] next)
+            {
+                if (Error != null) throw new IOException(Error);
+                CheckCurrent();
+                var data = ThemeJson.Serialize(Metadata, next);
+                if (original == null) Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+                try { WriteFile(FilePath, data, original); }
+                catch (UnauthorizedAccessException)
+                {
+                    throw new IOException(Path.GetFileName(FilePath) + " or its folder is read-only.");
+                }
+                original = data;
+                Records = next.ToDictionary(t => t.Id, Same);
+            }
+        }
+
         public string SelectionLabel
         {
             get
@@ -370,52 +446,26 @@ namespace Pia
 
         public PaletteLibrary(string profileRoot, string bundledJsonPath)
         {
-            Mode = "System";
-            Themes = new Palette[0];
-            // A new namespace is the migration boundary. Never consult or replace
-            // old collections or selections, even when their IDs match the bundle.
             string folder = Path.Combine(profileRoot, "appearance-v1");
-            library = Path.Combine(folder, "color-themes.json");
-            preference = Path.Combine(folder, "appearance.dat");
+            defaults = new Collection(bundledJsonPath);
+            personal = new Collection(Path.Combine(folder, "User Themes.json"));
+            preference = Path.GetFullPath(Path.Combine(folder, "appearance.dat"));
+            Reload();
+        }
+
+        public void Reload()
+        {
+            defaults.Load();
+            personal.Load();
+            Selected = null;
+            Mode = "System";
+            warning = null;
+            savedPreference = null;
+            Merge();
             try
             {
-                RejectLink(profileRoot);
-                RejectLink(folder);
-                RejectLink(library);
-                Directory.CreateDirectory(folder);
-                RejectLink(folder);
-                try { original = ReadFile(library); }
-                catch (FileNotFoundException) { }
-                bool migrate = false;
-                if (original != null)
-                {
-                    collection = ThemeJson.Parse(original, false);
-                    SetThemes(Entries(collection));
-                    migrate = !collection.ContainsKey(HistoryKey);
-                    if (migrate)
-                    {
-                        // Old installations were offered the original IDs even if the
-                        // user removed every one before installing a newer catalog.
-                        string app = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(bundledJsonPath)));
-                        string legacy = ThemeJson.Utf8.GetString(ReadFile(Path.Combine(app, "legacy-theme-ids.sha256")));
-                        ReadHistory(legacy.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
-                        if (offered.Count == 0) throw new InvalidDataException("Missing migration history.");
-                    }
-                    else
-                    {
-                        ReadHistory(collection[HistoryKey] as Items);
-                        collection.Remove(HistoryKey);
-                    }
-                }
-                MergeCatalog(bundledJsonPath, migrate);
-            }
-            catch (Exception ex)
-            {
-                if (!FileError(ex)) throw;
-                unavailable = "Cannot load your color theme library or its history. Check color-themes.json and the app files, then reopen Settings.";
-            }
-            try
-            {
+                RejectLink(Path.GetDirectoryName(Path.GetDirectoryName(preference)));
+                RejectLink(Path.GetDirectoryName(preference));
                 if (File.Exists(preference))
                 {
                     savedPreference = ReadFile(preference);
@@ -433,49 +483,22 @@ namespace Pia
             }
         }
 
-        private void ReadHistory(IEnumerable<object> values)
+        private void Merge()
         {
-            if (values == null) throw new InvalidDataException("Invalid theme history.");
-            foreach (object value in values)
-            {
-                var hash = value as string;
-                if (hash == null || !Regex.IsMatch(hash, @"\A[0-9a-f]{64}\z"))
-                    throw new InvalidDataException("Invalid theme history.");
-                offered.Add(hash);
-            }
+            index.Clear();
+            foreach (var item in defaults.Records.Values) index[item.Id] = item;
+            foreach (var item in personal.Records.Values) index[item.Id] = item;
+            Themes = index.Values.OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(t => t.Dark).ThenBy(t => t.Id, Same).ToArray();
+            if (Selected != null) Selected = Find(Selected.Id);
         }
 
-        private static string Fingerprint(string id)
+        private Collection Owner(Palette theme)
         {
-            using (var sha = SHA256.Create())
-            {
-                var hash = sha.ComputeHash(ThemeJson.Utf8.GetBytes(id.ToLowerInvariant()));
-                return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
-            }
+            return personal.Records.ContainsKey(theme.Id) ? personal : defaults;
         }
 
-        private void MergeCatalog(string path, bool migrate)
-        {
-            // A bad catalog must never disable a healthy personal library.
-            try
-            {
-                var bundle = ThemeJson.Parse(ReadFile(path), false);
-                bundle.Remove(HistoryKey);
-                if (original == null) collection = bundle;
-                var history = new HashSet<string>(offered);
-                foreach (var item in Themes) history.Add(Fingerprint(item.Id));
-                var next = Themes.ToList();
-                foreach (var item in Entries(bundle))
-                    if (history.Add(Fingerprint(item.Id)) && Find(item.Id) == null) next.Add(item);
-                if (original == null || migrate || history.Count != offered.Count)
-                    Save(next.ToArray(), history);
-            }
-            catch (Exception ex)
-            {
-                if (!FileError(ex)) throw;
-                catalogWarning = "Could not update color themes. Check JAM Themes.json and the settings folder, then reopen Settings.";
-            }
-        }
+        internal string SourceName(Palette theme) { return Path.GetFileName(Owner(theme).FilePath); }
 
         private static bool FileError(Exception ex)
         {
@@ -527,6 +550,8 @@ namespace Pia
         {
             RejectLink(Path.GetDirectoryName(path));
             RejectLink(path);
+            if (expected != null && (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+                throw new UnauthorizedAccessException("The file is read-only.");
             string temp = Stage(path, data);
             try
             {
@@ -548,12 +573,6 @@ namespace Pia
         private static Palette[] Entries(Map document)
         {
             return ((Items)document["themes"]).Cast<Map>().Select(t => new Palette(t)).ToArray();
-        }
-
-        private void SetThemes(Palette[] next)
-        {
-            Themes = next;
-            index = next.ToDictionary(t => t.Id, Same);
         }
 
         private Palette Find(string id)
@@ -625,7 +644,9 @@ namespace Pia
             {
                 string value = selected == null ? mode : "theme:" + selected.Id;
                 var next = ThemeJson.Utf8.GetBytes(value);
-                WriteFile(preference, next, savedPreference);
+                RejectLink(Path.GetDirectoryName(Path.GetDirectoryName(preference)));
+                Directory.CreateDirectory(Path.GetDirectoryName(preference));
+                WithWriterLock(delegate { WriteFile(preference, next, savedPreference); });
                 savedPreference = next;
                 warning = null;
             }
@@ -636,35 +657,53 @@ namespace Pia
             }
         }
 
-        private void Save(Palette[] next, HashSet<string> history = null)
+        // Serialize the ownership check and atomic replacement across Settings
+        // windows. No lock file or private copy of either catalog is needed.
+        private static void WithWriterLock(Action action)
         {
-            // Write the history and the collection in one atomic replacement.
-            // Exports use the original metadata without this private field.
-            if (history == null)
+            using (var mutex = new Mutex(false, @"Local\JramJAM.PiaToQbPort.Appearance"))
             {
-                history = new HashSet<string>(offered);
-                foreach (var item in Themes.Concat(next)) history.Add(Fingerprint(item.Id));
+                try
+                {
+                    if (!mutex.WaitOne(2000)) throw new IOException("Another window is saving themes. Try again.");
+                }
+                catch (AbandonedMutexException) { } // We now own the mutex.
+                try { action(); }
+                finally { mutex.ReleaseMutex(); }
             }
-            var profile = new Map(collection);
-            profile[HistoryKey] = history.OrderBy(x => x, StringComparer.Ordinal).Cast<object>().ToList();
-            var data = ThemeJson.Serialize(profile, next);
-            WriteFile(library, data, original);
-            original = data;
-            offered = history;
-            SetThemes(next);
+        }
+
+        // Ignore object property order when checking for an unchanged default.
+        private static bool Equivalent(object left, object right)
+        {
+            if (left is Map && right is Map)
+            {
+                var a = (Map)left;
+                var b = (Map)right;
+                return a.Count == b.Count && a.All(p => b.ContainsKey(p.Key) && Equivalent(p.Value, b[p.Key]));
+            }
+            if (left is Items && right is Items)
+            {
+                var a = (Items)left;
+                var b = (Items)right;
+                return a.Count == b.Count && a.Zip(b, Equivalent).All(equal => equal);
+            }
+            return left.GetType() == right.GetType() && left.ToString() == right.ToString();
         }
 
         public string Import(string path)
         {
-            if (unavailable != null) return unavailable;
             try
             {
+                if (personal.Error != null) return personal.Error;
                 var incoming = Entries(ThemeJson.Parse(ReadFile(path), true));
                 if (incoming.Length == 0) return "This collection has no themes.";
-                var added = incoming.Where(t => Find(t.Id) == null).ToArray();
+                var added = incoming.Where(t => !personal.Records.ContainsKey(t.Id) &&
+                    (Find(t.Id) == null || !Equivalent(t.Data, Find(t.Id).Data))).ToArray();
                 int skipped = incoming.Length - added.Length;
                 if (added.Length == 0) return "Skipped " + skipped + ". All theme IDs are already in your library.";
-                Save(Themes.Concat(added).ToArray());
+                WithWriterLock(delegate { personal.Save(personal.Records.Values.Concat(added).ToArray()); });
+                Merge();
                 return (added.Length == 1 ? "Added 1 theme." : "Added " + added.Length + " themes.") +
                     (skipped == 0 ? "" : " Skipped " + skipped + " existing " + (skipped == 1 ? "ID." : "IDs."));
             }
@@ -677,13 +716,20 @@ namespace Pia
 
         public string Remove(string id)
         {
-            if (unavailable != null) return unavailable;
             var item = Find(id);
             if (item == null) return "Choose a theme in your library.";
             try
             {
-                Save(Themes.Where(t => t != item).ToArray());
-                if (Selected != item) return "Theme removed.";
+                bool active = Selected == item;
+                var owner = Owner(item);
+                WithWriterLock(delegate
+                {
+                    // A new personal override may have changed ownership.
+                    if (owner == defaults) personal.CheckCurrent();
+                    owner.Save(owner.Records.Values.Where(t => t != item).ToArray());
+                });
+                Merge();
+                if (!active) return "Theme removed.";
                 Switch("System");
                 return "Theme removed. System Default selected.";
             }
@@ -714,6 +760,13 @@ namespace Pia
             catch (InvalidDataException) { return "theme.json"; }
         }
 
+        private void CheckExportPath(string path)
+        {
+            if (Same.Equals(path, defaults.FilePath) || Same.Equals(path, personal.FilePath) ||
+                Same.Equals(path, Path.GetFullPath(preference)))
+                throw new IOException("Choose a file outside the active collections.");
+        }
+
         private void Split(Palette[] pair, string folder)
         {
             RejectLink(folder);
@@ -721,6 +774,7 @@ namespace Pia
             if (Same.Equals(targets[0], targets[1])) throw new IOException("Choose different names.");
             foreach (var path in targets)
             {
+                CheckExportPath(path);
                 RejectLink(path);
                 if (File.Exists(path) || Directory.Exists(path))
                     throw new IOException("A file already exists. Choose a different folder.");
@@ -728,7 +782,7 @@ namespace Pia
             string[] staged = new string[2];
             try
             {
-                for (int i = 0; i < 2; i++) staged[i] = Stage(targets[i], ThemeJson.Serialize(collection, new[] { pair[i] }));
+                for (int i = 0; i < 2; i++) staged[i] = Stage(targets[i], ThemeJson.Serialize(Owner(pair[i]).Metadata, new[] { pair[i] }));
                 for (int i = 0; i < 2; i++)
                 {
                     File.Move(staged[i], targets[i]);
@@ -740,7 +794,6 @@ namespace Pia
 
         public string Export(string id, string kind, string path)
         {
-            if (unavailable != null) return unavailable;
             try
             {
                 var theme = Find(id);
@@ -756,7 +809,14 @@ namespace Pia
                 }
                 path = Path.GetFullPath(path);
                 if (kind == "split") Split(items, path);
-                else WriteFile(path, ThemeJson.Serialize(collection, items), null);
+                else
+                {
+                    CheckExportPath(path);
+                    var metadata = new Map(defaults.Metadata);
+                    foreach (var field in personal.Metadata) metadata[field.Key] = field.Value;
+                    if (kind != "all" && items.All(t => Owner(t) == Owner(theme))) metadata = Owner(theme).Metadata;
+                    WriteFile(path, ThemeJson.Serialize(metadata, items), null);
+                }
                 return kind == "split" ? "Exported 2 files." : "Exported 1 file.";
             }
             catch (Exception ex)
