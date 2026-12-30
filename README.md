@@ -56,15 +56,15 @@ Windows encrypts the saved connection for your account. Linux stores the connect
 
 Open **Settings**. The sun or moon at the top shows the current appearance. Click it to switch between light and dark. Right-click or **Shift-click** it to follow your desktop again. A desktop high-contrast theme takes priority in Settings.
 
-Select the **Color themes** palette button beside the sun or moon. The first time you open it, you’ll see **System Default** and 13 themes. Each theme has a light and a dark version.
+Select the **Color themes** palette button beside the sun or moon. **System Default** comes first, followed by installed and personal themes in alphabetical order. This download includes 13 light and dark pairs.
 
-1. Use the sun or moon **on a card** to preview the other version. The small gallery is a color sample. Your settings stay as they are.
+1. Use the sun or moon **on a card** to preview the other version. The miniature port report uses sample numbers. Previewing changes only the card. It doesn’t apply the theme or check your connection.
 2. Select the card to apply the version you see. The check mark identifies the active version. If you preview its partner, the name at the bottom still shows what’s in use.
 3. Choose **Done** or press **Esc** to close the picker. Your choice is remembered immediately, even if you cancel your connection edits. The next time you open the picker, paired cards start in the current light or dark mode.
 
-![Windows color themes with Apple Dark selected, sample galleries and a separate preview button on each card](docs/screenshots/themes.png)
+![Windows color themes with Apple Dark selected, miniature port reports and a separate preview button on each card](docs/screenshots/themes.png)
 
-![Linux color themes with Blueberry Dark selected and System Default above the cards](docs/screenshots/linux-themes.png)
+![Linux color themes with Blueberry Dark selected and a port report preview on each card](docs/screenshots/linux-themes.png)
 
 With a card focused, use the arrow keys, **Home** or **End** to select another card. **Enter** or **Space** applies the displayed version. Use **Tab** to reach a preview button and **Space** to change just the preview.
 
@@ -74,13 +74,18 @@ Windows Terminal and Linux terminals that advertise true color can also show you
 
 ### Add, remove or share themes
 
-Open **Color themes → Add/remove themes**. This list shows light and dark versions separately. Changes affect only your library for this app and account. They leave your sign-in and the files you imported unchanged.
+Open **Color themes → Add/remove themes**. The manager lists light and dark versions separately. The picker reads two files whenever you open it.
 
-![Theme manager with Add themes, Export collection and separate export and removal controls on each version](docs/screenshots/manage-themes.png)
+- **Installed themes** come from `app/assets/JAM Themes.json` in the extracted folder. Replacing this file with another Theme Builder collection replaces the entire installed set, including names and colors. Close and reopen **Color themes** to see the change.
+- **Personal themes** are saved in `User Themes.json` when you first add a theme. The file lives in your account’s `appearance-v1` folder. You can still use and add personal themes if the installed file is missing or damaged.
 
-- **Add themes** opens a Theme Builder JSON file up to 16 MiB. You can add one theme or a collection. The app skips IDs you already have. Add both halves of a split pair to restore the preview switch.
-- **Remove** asks you to confirm before removing that version. Removing the active version returns you to System Default. To restore missing bundled themes, add `app/assets/JAM Themes.json` from the extracted folder.
-- **Export** beside a version lets you save it on its own. For a linked pair, you can also export light and dark together in one file or separately to a folder in one step. **Export collection** saves every installed version in its original order. Choose new filenames or an empty folder to protect existing files.
+![Windows theme manager showing where imports go and the Export and Remove buttons beside each version](docs/screenshots/manage-themes.png)
+
+**Add themes** opens a Theme Builder JSON file up to 16 MiB. Choose one version or a collection. To link a split pair, add both files. Different themes can share a name. If the IDs match, even with different capitalization, a personal version takes priority. The app skips unchanged installed versions and IDs already in your personal file.
+
+**Remove** shows which file will change before you confirm. Removing an installed version affects everyone using that copy of the app. Removing a personal override reveals the installed version again. Removing the active version selects System Default. To bring back the original defaults, copy `JAM Themes.json` from a fresh extraction into `app/assets`. Back up your edits to the installed file first.
+
+**Export** saves one version, both linked versions together, or both in separate files in one step. A pair can span the two collections. **Export collection** saves the entire visible list. Choose a new filename or an empty folder to protect existing files.
 
 ### Use a temporary local connection
 
@@ -130,7 +135,7 @@ Both systems need the PIA desktop client with port forwarding and qBittorrent wi
 - **Windows** needs Command Prompt, Windows PowerShell 5.1 and PIA’s command-line tool at `%ProgramFiles%\Private Internet Access\piactl.exe`.
 - **Linux** needs a 64-bit Intel or AMD system with glibc, the system libraries for PowerShell 7.6 and the Linux `piactl` command on your PATH. The Linux download includes PowerShell. The Settings window uses a Wayland or X11 desktop, `/usr/bin/python3`, PyGObject and GTK 4. Saving settings requires `secret-tool` and an unlocked Secret Service keyring such as GNOME Keyring.
 
-On Ubuntu, the Settings packages are `python3-gi`, `gir1.2-gtk-4.0` and `libsecret-tools`. Install `librsvg2-common` for the gallery previews. The Linux monitor can run without a graphical desktop using the default connection or temporary options.
+On Ubuntu, the Settings packages are `python3-gi`, `gir1.2-gtk-4.0` and `libsecret-tools`. Install `librsvg2-common` for the port report previews. The Linux monitor can run without a graphical desktop using the default connection or temporary options.
 
 ## Installation
 
@@ -139,12 +144,13 @@ On Ubuntu, the Settings packages are `python3-gi`, `gir1.2-gtk-4.0` and `libsecr
 3. Extract the whole archive into a new location. On Windows, choose **Extract All**. On Linux, use your archive manager or run `tar -xzf "download.tar.gz"` in the download folder, replacing `download.tar.gz` with the actual filename.
 4. Open **PIA to qB Port**. Keep the launcher beside the lowercase `app` folder. It contains the supporting files, Settings shortcut, offline manual, images and license.
 
-**Upgrading** — Press **C** in the old monitor first. Extract the new version into a separate folder, start it and confirm it verifies your port. Update shortcuts and scheduled tasks to use the new launcher. Keep the old folder until the new copy works. Windows can reuse your existing saved connection. Configure Linux separately when moving between systems.
+**Upgrading** — Press **C** in the old monitor first. Extract the new version into a separate folder, start it and confirm it verifies your port. Update shortcuts and scheduled tasks to use the new launcher. Keep the old folder until the new copy works. Your personal themes and saved connection stay in your account on the same system. A new extraction supplies fresh installed themes, including any defaults you removed from the old folder. The app ignores earlier combined `color-themes.json` libraries and leaves them untouched. To recover personal themes from one, use **Add themes** to import a compatible file. Configure Linux separately when moving between systems.
 
 ## Troubleshooting
 
-- **My theme is missing** — The first upgrade with Color themes starts with the 13 bundled pairs and follows your desktop. Older theme files stay separate. You can add compatible JSON files again. Later upgrades remember what you added, removed and selected.
-- **The theme library won’t open** — Close other Settings windows and reopen Settings. If the warning remains, keep a backup of your `appearance-v1` folder before making changes. It’s under `%LOCALAPPDATA%\PIA to qB Port` on Windows or `~/.config/PIA to qB Port` on Linux, unless you use a different Linux configuration folder. Check that you can write there and that `app/assets/JAM Themes.json` is present in your download.
+- **My theme is missing** — Reopen **Color themes**. If a selected version is unavailable, the app uses System Default. If both files are missing, you can still use System Default and the regular light and dark modes. Opening the picker won’t recreate either file.
+- **I can’t change a theme** — Close other Settings windows and reopen the picker. Check that you can write to the file named in the confirmation and its folder. If the installed folder is read-only, extract a copy somewhere you can edit it.
+- **A theme file won’t open** — Back up the file before repairing it. For personal themes, look in `%LOCALAPPDATA%\PIA to qB Port\appearance-v1` on Windows or `~/.config/PIA to qB Port/appearance-v1` on Linux. If you set `XDG_CONFIG_HOME`, look there instead of `~/.config`. The other collection stays available while you repair the file.
 - **No valid PIA port** — Check that PIA is connected and displays a port from 1 to 65535. On Windows, check the installation path above. On Linux, run `command -v piactl` to see whether the terminal can find the command.
 - **Cannot reach the Web UI** — Start qBittorrent and open the Web UI in a browser. Enter its final address and port in Settings. The monitor connects directly and does not follow redirects or use a proxy.
 - **Access denied or login failed** — A rejected login stops the monitor to avoid repeated attempts. Open the separate Settings shortcut, check the address and credentials, save and restart the monitor.
