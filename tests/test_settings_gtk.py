@@ -13,6 +13,8 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 if sys.platform.startswith("linux"):
     sys.path.insert(0, str(ROOT / "src" / "app"))
+    sys.path.insert(0, str(ROOT / "tests"))
+    from test_palettes import sample_pair
     import settings
     import palettes
     import picker
@@ -27,6 +29,11 @@ class SettingsTests(unittest.TestCase):
         isolated = patch.dict(os.environ, XDG_CONFIG_HOME=directory.name)
         isolated.start()
         self.addCleanup(isolated.stop)
+        catalog = Path(directory.name) / "JAM Themes.json"
+        catalog.write_text(json.dumps({"themes": sample_pair("Birch") + sample_pair("Cedar")}))
+        bundle_patch = patch.object(palettes, "BUNDLE", catalog)
+        bundle_patch.start()
+        self.addCleanup(bundle_patch.stop)
         self.initial = dict(Url="https://example.invalid", Port=9090,
                             Username="Zoë", Password="étude☃", Notice="Sample notice")
         self.reader = io.BytesIO()
@@ -83,11 +90,29 @@ class SettingsTests(unittest.TestCase):
         self.addCleanup(dialog.destroy)
         return app, dialog
 
+    def test_reopen_settings_after_catalog_replacement(self):
+        app = self.window.appearance
+        app.choose("theme:birch-dark")
+        app.library.remove(app.library.index["cedar-light"])
+        self.window.destroy()
+        palettes.BUNDLE.write_text(json.dumps({"themes": sample_pair("Cedar") + sample_pair("Willow")}))
+        self.window = settings.SettingsWindow(self.initial, self.reader, self.writer, GLib.MainLoop())
+        self.addCleanup(self.window.destroy)
+        app, dialog = self.open_picker()
+        self.assertEqual(app.library.selection, "theme:birch-dark")
+        self.assertNotIn("cedar-light", app.library.index)
+        card = next(c for c in dialog.cards[1:] if c.current["name"] == "Willow")
+        self.assertEqual(card.current["id"], "willow-dark")
+        card.variant.emit("clicked")
+        self.assertEqual(card.current["id"], "willow-light")
+        self.assertEqual(app.library.selection, "theme:birch-dark")
+        self.assertEqual(self.writer.getvalue(), b"")
+
     def test_picker_preview_apply_keys_and_reopen(self):
         app, dialog = self.open_picker()
         library = app.library
-        self.assertEqual(len(dialog.cards), 14)
-        self.assertEqual(dialog.cards[1].current["name"], "Apple")
+        self.assertEqual(len(dialog.cards), 3)
+        self.assertEqual(dialog.cards[1].current["name"], "Birch")
         self.assertTrue(dialog.cards[0].button.get_active())
         self.assertTrue(dialog.get_modal())
         current = dialog.cards[1]
@@ -118,7 +143,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(app.dark, not starting)
         self.assertTrue(all(c.current["appearance"] == library.selected["appearance"] for c in dialog.cards[1:]))
         self.assertEqual(palettes.Library().selection, library.selection)
-        self.assertIn("Apple", dialog.status.get_text())
+        self.assertIn("Birch", dialog.status.get_text())
         current.variant.emit("clicked")
         self.assertFalse(current.button.get_active())
         self.assertIs(current.other, library.selected)

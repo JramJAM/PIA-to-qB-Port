@@ -33,7 +33,9 @@ For a single check, set `PIA_QB_ONCE=1` in the launching environment. In Command
 
 ## Appearance and compatibility
 
-The WPF and GTK pickers use the same unmodified `src/app/assets/JAM Themes.json`. The distribution test pins its SHA-256 and verifies all supporting files against the source. If you intentionally replace the asset, review its contents and update that test. A new installation seeds an independent library in `appearance-v1` beside the protected connection record. This directory separates the current library from any older files. Never merge a legacy collection or use the presence of a particular theme to decide whether to seed. An empty saved array is a valid library.
+The WPF and GTK pickers read `app/assets/JAM Themes.json` each time Settings opens. Replace this file with a valid Theme Builder collection and reopen Settings to add newly offered IDs without rebuilding. The distribution test compares the shipped file with the source asset for that build. There is no compiled catalog or backup palette.
+
+The independent library in `appearance-v1` stores a private `piaOfferedThemeIds` array of SHA-256 fingerprints of case-normalized UTF-8 IDs. The app saves this history together with the themes and leaves it out of exports. Keep `app/legacy-theme-ids.sha256` unchanged when replacing the catalog. This migration file records only the IDs offered before history tracking began. Existing libraries without history use it once, including users who removed every theme. New profiles start from the current external file alone. Import the file manually to restore a removed variant.
 
 `color-themes.json` is a Theme Builder collection. `appearance.dat` contains System, Light, Dark or `theme:` followed by a theme ID. The monitor only reads these files for an interactive report in Windows Terminal or a terminal advertising 24-bit color. Set `NO_COLOR=1` to suppress monitor colors. Do not package either profile file. The two Settings implementations validate the complete input before adding any themes. Export writes new files only.
 

@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import stat
 import tempfile
 
 BUNDLE = Path(__file__).resolve().parent / "assets" / "JAM Themes.json"
+LEGACY_IDS = Path(__file__).resolve().with_name("legacy-theme-ids.sha256")
+HISTORY = "piaOfferedThemeIds"
 MAX_BYTES = 16 * 1024 * 1024
 SOURCE = "https://github.com/JramJAM"
 SWATCHES = ("s1", "s2", "s3", "s4", "s5")
@@ -139,8 +142,10 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
-def encode(document):
+def encode(document, *, private=False):
     data = _normalize(deepcopy(document))
+    if not private:
+        data.pop(HISTORY, None)
     raw = _json({"Source": SOURCE, **data}).encode("utf-8")
     if len(raw) > MAX_BYTES:
         raise ValueError("The collection exceeds 16 MiB.")
@@ -202,6 +207,24 @@ def colors(theme):
     return {role: theme["swatches"][theme["roles"][role]] for role in ROLES}
 
 
+def _fingerprint(theme):
+    return hashlib.sha256(theme["id"].casefold().encode("utf-8")).hexdigest()
+
+
+def _history(document):
+    # Only profiles created before update tracking need the old ID fingerprints.
+    if HISTORY in document:
+        values = document[HISTORY]
+    else:
+        values = _read(LEGACY_IDS).decode("ascii").splitlines()
+        if not values:
+            raise ValueError("Missing legacy theme IDs.")
+    if not isinstance(values, list) or any(not isinstance(v, str) or not re.fullmatch(r"[a-f0-9]{64}", v)
+                                           for v in values):
+        raise ValueError("Invalid theme update history.")
+    return set(values)
+
+
 class Library:
     def __init__(self):
         folder = profile()
@@ -209,6 +232,7 @@ class Library:
         self.selection = "System"
         self.original = self.saved = self.error = self.warning = None
         self.document = {"themes": []}
+        self.offered = set()
         try:
             if folder.is_symlink():
                 raise ValueError()
@@ -216,12 +240,12 @@ class Library:
             try:
                 raw = _read(self.path)
             except FileNotFoundError:
-                raw = _read(BUNDLE)
-                self.document = decode(raw)
-                _save(self.path, raw, None)
+                pass
             else:
                 self.document = decode(raw)
-            self.original = raw
+                self.original = raw
+                self.offered = _history(self.document)
+            self._update_bundle()
         except (ValueError, OSError):
             self.error = "Cannot load or save color themes. Check JAM Themes.json and color-themes.json, then reopen Settings."
         self._index()
@@ -240,6 +264,26 @@ class Library:
             pass
         except (ValueError, OSError):
             self.warning = "The selected appearance is unavailable. Using System Default."
+
+    def _update_bundle(self):
+        try:
+            bundle = decode(_read(BUNDLE))
+        except (OSError, ValueError):
+            self.warning = "Cannot read JAM Themes.json. Restore the file and reopen Settings."
+            return
+        if self.original is None:
+            bundle.pop(HISTORY, None)
+            self.document = bundle
+            themes = self.themes
+        else:
+            existing = {theme["id"].casefold() for theme in self.themes}
+            themes = self.themes + [theme for theme in bundle["themes"]
+                                    if theme["id"].casefold() not in existing
+                                    and _fingerprint(theme) not in self.offered]
+        self.offered.update(map(_fingerprint, bundle["themes"]))
+        self.offered.update(map(_fingerprint, self.themes))
+        if len(themes) != len(self.themes) or self.document.get(HISTORY) != sorted(self.offered):
+            self._commit(themes)
 
     @property
     def themes(self):
@@ -288,10 +332,12 @@ class Library:
             raise ValueError(self.error)
         if self.path.parent.is_symlink():
             raise ValueError("Reopen Settings before editing this library.")
-        document = {**self.document, "themes": themes}
-        raw = encode(document)
+        offered = self.offered.union(map(_fingerprint, self.themes), map(_fingerprint, themes))
+        document = {**self.document, "themes": themes, HISTORY: sorted(offered)}
+        raw = encode(document, private=True)
         _save(self.path, raw, self.original)
         self.document, self.original = document, raw
+        self.offered = offered
         self._index()
 
     def add(self, path):

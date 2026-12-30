@@ -1,6 +1,5 @@
 """Offline Windows and Linux regression tests. Run with python -B tests/test_launcher.py."""
 import ctypes
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,8 @@ WINDOWS = os.name == "nt"
 SOURCE = Path(__file__).resolve().parents[1] / "src" / ("PIA to qB Port.bat" if WINDOWS else "PIA to qB Port")
 SUPPORT = SOURCE.parent / "app"
 PLATFORM = "windows.ps1" if WINDOWS else "linux.ps1"
-THEME_FILES = ("Palettes.cs", "Picker.cs", "Picker.xaml", "Manager.xaml") if WINDOWS else ("palettes.py", "picker.py")
+THEME_FILES = ("legacy-theme-ids.sha256",) + (
+    ("Palettes.cs", "Picker.cs", "Picker.xaml", "Manager.xaml") if WINDOWS else ("palettes.py", "picker.py"))
 # Allow cold PowerShell, WPF and compiler startup on busy build machines.
 # The application's PIA and Web UI deadlines remain part of the tests.
 PROCESS_TIMEOUT = 60
@@ -741,11 +741,17 @@ assert json.loads(input())['Saved']
         app = folder / "app"
         for name in ("README.md", "LICENSE", "monitor.ps1", PLATFORM):
             self.assertTrue((app / name).is_file(), name)
-        for name in THEME_FILES + ("assets/JAM Themes.json",):
+        for name in THEME_FILES:
             self.assertEqual((app / name).read_bytes(), (SUPPORT / name).read_bytes())
-        bundle = (app / "assets/JAM Themes.json").read_bytes()
-        self.assertEqual(hashlib.sha256(bundle).hexdigest(), "df238752347d2ee49eba945cb3367971075f4983d7bc2478371c96f78cb1cc0f")
-        self.assertEqual(len(json.loads(bundle)["themes"]), 26)
+        catalog = app / "assets/JAM Themes.json"
+        if not external:
+            self.assertEqual(catalog.read_bytes(), (SUPPORT / "assets/JAM Themes.json").read_bytes())
+        self.assertEqual(list((app / "assets").iterdir()), [catalog])
+        self.assertIsInstance(json.loads(catalog.read_text(encoding="utf-8-sig"))["themes"], list)
+        for name in THEME_FILES:
+            source = (app / name).read_bytes()
+            self.assertNotIn(b'"swatches":', source)
+            self.assertNotIn(b'"pairedThemeId":', source)
         for name in ("monitor.png", "settings.png", "linux-settings.png", "themes.png", "linux-themes.png",
                      "manage-themes.png"):
             relative = "docs/screenshots/" + name
@@ -832,5 +838,27 @@ assert json.loads(input())['Saved']
         self.assertIn("timed out", self.launch([(200, "stall")]))
 
 
+def run_parallel():
+    # On Windows two tests launch dozens of cold PowerShell processes. Run each
+    # alongside the rest on one runner, with separate profiles, stubs and ports.
+    from concurrent.futures import ThreadPoolExecutor
+
+    names = unittest.defaultTestLoader.getTestCaseNames(Launcher)
+    slow = ["test_no_request_on_invalid_input", "test_web_failures"]
+    groups = [[name] for name in slow] + [[name for name in names if name not in slow]]
+
+    def run_group(group):
+        return subprocess.run([sys.executable, "-B", __file__, "-v", *("Launcher." + name for name in group)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+        results = list(pool.map(run_group, groups))
+    for result in results:
+        sys.stdout.buffer.write(result.stdout)
+    return int(any(result.returncode for result in results))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--parallel"]:
+        sys.exit(run_parallel())
     unittest.main(verbosity=2)

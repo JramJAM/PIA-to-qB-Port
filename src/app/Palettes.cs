@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Map = System.Collections.Generic.Dictionary<string, object>;
@@ -348,14 +349,16 @@ namespace Pia
     {
         private static readonly StringComparer Same = StringComparer.OrdinalIgnoreCase;
         private readonly string library, preference;
-        private Map collection;
+        private const string HistoryKey = "piaOfferedThemeIds";
+        private Map collection = new Map();
+        private HashSet<string> offered = new HashSet<string>(StringComparer.Ordinal);
         private byte[] original, savedPreference;
-        private string unavailable, warning;
+        private string unavailable, warning, catalogWarning;
         private Dictionary<string, Palette> index = new Dictionary<string, Palette>(Same);
         public Palette[] Themes { get; private set; }
         public Palette Selected { get; private set; }
         public string Mode { get; private set; }
-        public string Warning { get { return unavailable ?? warning; } }
+        public string Warning { get { return unavailable ?? warning ?? catalogWarning; } }
         public string SelectionLabel
         {
             get
@@ -379,20 +382,37 @@ namespace Pia
                 RejectLink(profileRoot);
                 RejectLink(folder);
                 RejectLink(library);
-                bool installed = File.Exists(library);
-                original = ReadFile(installed ? library : bundledJsonPath);
-                collection = ThemeJson.Parse(original, false);
-                SetThemes(Entries(collection));
-                if (!installed)
+                Directory.CreateDirectory(folder);
+                RejectLink(folder);
+                try { original = ReadFile(library); }
+                catch (FileNotFoundException) { }
+                bool migrate = false;
+                if (original != null)
                 {
-                    Directory.CreateDirectory(folder);
-                    WriteFile(library, original, null);
+                    collection = ThemeJson.Parse(original, false);
+                    SetThemes(Entries(collection));
+                    migrate = !collection.ContainsKey(HistoryKey);
+                    if (migrate)
+                    {
+                        // Old installations were offered the original IDs even if the
+                        // user removed every one before installing a newer catalog.
+                        string app = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(bundledJsonPath)));
+                        string legacy = ThemeJson.Utf8.GetString(ReadFile(Path.Combine(app, "legacy-theme-ids.sha256")));
+                        ReadHistory(legacy.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
+                        if (offered.Count == 0) throw new InvalidDataException("Missing migration history.");
+                    }
+                    else
+                    {
+                        ReadHistory(collection[HistoryKey] as Items);
+                        collection.Remove(HistoryKey);
+                    }
                 }
+                MergeCatalog(bundledJsonPath, migrate);
             }
             catch (Exception ex)
             {
                 if (!FileError(ex)) throw;
-                unavailable = "Cannot load or install color themes. Check color-themes.json and the bundled JAM Themes.json, then reopen Settings.";
+                unavailable = "Cannot load your color theme library or its history. Check color-themes.json and the app files, then reopen Settings.";
             }
             try
             {
@@ -410,6 +430,50 @@ namespace Pia
             {
                 if (!FileError(ex)) throw;
                 warning = "Could not read appearance. Using System Default.";
+            }
+        }
+
+        private void ReadHistory(IEnumerable<object> values)
+        {
+            if (values == null) throw new InvalidDataException("Invalid theme history.");
+            foreach (object value in values)
+            {
+                var hash = value as string;
+                if (hash == null || !Regex.IsMatch(hash, @"\A[0-9a-f]{64}\z"))
+                    throw new InvalidDataException("Invalid theme history.");
+                offered.Add(hash);
+            }
+        }
+
+        private static string Fingerprint(string id)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var hash = sha.ComputeHash(ThemeJson.Utf8.GetBytes(id.ToLowerInvariant()));
+                return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        private void MergeCatalog(string path, bool migrate)
+        {
+            // A bad catalog must never disable a healthy personal library.
+            try
+            {
+                var bundle = ThemeJson.Parse(ReadFile(path), false);
+                bundle.Remove(HistoryKey);
+                if (original == null) collection = bundle;
+                var history = new HashSet<string>(offered);
+                foreach (var item in Themes) history.Add(Fingerprint(item.Id));
+                var next = Themes.ToList();
+                foreach (var item in Entries(bundle))
+                    if (history.Add(Fingerprint(item.Id)) && Find(item.Id) == null) next.Add(item);
+                if (original == null || migrate || history.Count != offered.Count)
+                    Save(next.ToArray(), history);
+            }
+            catch (Exception ex)
+            {
+                if (!FileError(ex)) throw;
+                catalogWarning = "Could not update color themes. Check JAM Themes.json and the settings folder, then reopen Settings.";
             }
         }
 
@@ -572,11 +636,21 @@ namespace Pia
             }
         }
 
-        private void Save(Palette[] next)
+        private void Save(Palette[] next, HashSet<string> history = null)
         {
-            var data = ThemeJson.Serialize(collection, next);
+            // Write the history and the collection in one atomic replacement.
+            // Exports use the original metadata without this private field.
+            if (history == null)
+            {
+                history = new HashSet<string>(offered);
+                foreach (var item in Themes.Concat(next)) history.Add(Fingerprint(item.Id));
+            }
+            var profile = new Map(collection);
+            profile[HistoryKey] = history.OrderBy(x => x, StringComparer.Ordinal).Cast<object>().ToList();
+            var data = ThemeJson.Serialize(profile, next);
             WriteFile(library, data, original);
             original = data;
+            offered = history;
             SetThemes(next);
         }
 

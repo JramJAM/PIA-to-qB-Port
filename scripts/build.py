@@ -39,7 +39,8 @@ def build(output, pwsh_home=None, *, windows=None):
         src = ROOT / "src"
         (app / "assets").mkdir()
         shutil.copyfile(src / "app/assets/JAM Themes.json", app / "assets/JAM Themes.json")
-        shutil.copyfile(src / "app/monitor.ps1", app / "monitor.ps1")
+        for name in ("monitor.ps1", "legacy-theme-ids.sha256"):
+            shutil.copyfile(src / "app" / name, app / name)
         if windows:
             shutil.copyfile(src / f"{NAME}.bat", folder / f"{NAME}.bat")
             for name in ("windows.ps1", "Palettes.cs", "Picker.cs", "Picker.xaml", "Manager.xaml"):

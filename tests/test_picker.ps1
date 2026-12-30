@@ -78,8 +78,32 @@ function Inspect-Settings {
         $open = $window.FindName('PaletteButton')
         $toggle = $window.FindName('AppearanceButton')
         Test-Condition ([Windows.Automation.AutomationProperties]::GetName($open) -eq 'Color themes') 'Palette button'
+        if ($Capture) {
+            # Capture the real installed catalog, whatever its contents.
+            $darkTheme = $library.Themes | Where-Object Dark | Sort-Object Name | Select-Object -First 1
+            if ($darkTheme) { $library.Select($darkTheme.Id) } else { $library.Switch('Dark') }
+            $appearance.Refresh()
+            Save-Capture $window 'settings'
+            Invoke-Dialog $window $open {
+                param($picker)
+                Save-Capture $picker 'picker'
+                Invoke-Dialog $picker $picker.FindName('Manage') {
+                    param($manager)
+                    Save-Capture $manager 'manager'
+                }
+            }
+            return
+        }
         if ($reopen) {
-            Test-Condition ($library.Themes.Length -eq 25 -and !$library.Selected) 'Removal did not persist'
+            Test-Condition ($library.Themes.Length -eq ($variantCount - 1) -and !$library.Selected) 'Removal did not persist'
+            Test-Condition ($library.Themes[-1].Id -eq 'Willow-dark' -and 'Apple-dark' -notin $library.Themes.Id) 'Catalog replacement'
+            Invoke-Dialog $window $open {
+                param($picker)
+                $newCard = $picker.FindName('Choices').Children | Where-Object { $_.DataContext.Name -eq 'Willow' }
+                $before = $newCard.DataContext.Mode
+                Invoke-Click $newCard.FindName('Switch')
+                Test-Condition ($before -ne $newCard.DataContext.Mode -and !$library.Selected) 'Updated pair preview'
+            }
             # Exercise a pair whose preview changes alphabetical position.
             # A deliberately monochrome variant must not hide the reset control.
             $bundle = [IO.File]::ReadAllText((Join-Path $appFolder 'assets\JAM Themes.json')) | ConvertFrom-Json
@@ -95,10 +119,10 @@ function Inspect-Settings {
             Invoke-Dialog $window $open {
                 param($picker)
                 $cards = $picker.FindName('Choices').Children
-                $first = if ($appearance.Dark) { 14 } else { 1 }
+                $first = if ($appearance.Dark) { $cards.Count - 1 } else { 1 }
                 $custom = $cards[$first]
                 Invoke-Click $custom.FindName('Switch')
-                Test-Condition ($cards[15 - $first] -eq $custom -and !$library.Selected) 'Renamed preview order'
+                Test-Condition ($cards[$cards.Count - $first] -eq $custom -and !$library.Selected) 'Renamed preview order'
                 if ($custom.DataContext.Mode -ne 'Dark') { Invoke-Click $custom.FindName('Switch') }
                 Invoke-Click $custom.FindName('Option')
                 Wait-Layout $picker
@@ -108,15 +132,15 @@ function Inspect-Settings {
             }
             return
         }
-        Test-Condition ($library.Themes.Length -eq 26 -and !$library.Selected -and $library.Mode -eq 'System') 'Defaults'
+        Test-Condition ($library.Themes.Length -eq $variantCount -and !$library.Selected -and $library.Mode -eq 'System') 'Defaults'
         $urlBox.Text = 'http://127.0.0.1'
         $portBox.Text = '8080'
         Invoke-Dialog $window $open {
             param($picker)
             $grid = $picker.FindName('Choices')
             $cards = $grid.Children
-            Test-Condition ($cards.Count -eq 14 -and $cards[0].FindName('Option').IsChecked) 'Expected System Default and 13 pairs'
-            Test-Condition ($cards[1].DataContext.Name -eq 'Apple' -and $cards[13].DataContext.Name -eq 'Vanilla') 'Card order'
+            Test-Condition ($cards.Count -eq (1 + $library.CreatePreviews($false, $null).Length) -and $cards[0].FindName('Option').IsChecked) 'Expected System Default and all paired cards'
+            Test-Condition ($cards[1].DataContext.Name -eq 'Apple' -and $cards[$cards.Count - 1].DataContext.Name -eq 'Vanilla') 'Card order'
             $apple = $cards[1]
             $preview = $apple.FindName('Switch')
             $apply = $apple.FindName('Option')
@@ -140,7 +164,6 @@ function Inspect-Settings {
                 Test-Condition ($window.Background.ToString() -eq $expected -and $picker.Background.ToString() -eq $expected) 'Window colors'
                 Test-Condition ($window.FindName('Scrim').Opacity -eq $library.Selected.ScrimOpacity) 'Dialog dimming'
                 Test-Condition ($cards[2].DataContext.Mode -eq 'Dark') 'Peer preview did not follow mode'
-                Save-Capture $picker 'picker'
             }
             Invoke-Click $preview
             Test-Condition (!$apply.IsChecked -and $library.Selected.Dark -and $picker.FindName('Selection').Text.Contains('Apple (Dark)')) 'Incorrect preview check'
@@ -153,7 +176,6 @@ function Inspect-Settings {
             }
             Send-Key $picker Escape
         }
-        Save-Capture $window 'settings'
         $userBox.Text = 'example'
         $passwordBox.Password = 'fixture'
         Test-Condition ([Windows.Automation.AutomationProperties]::GetHelpText($toggle).Contains('Apple (Light)')) 'Toggle instructions'
@@ -175,7 +197,7 @@ function Inspect-Settings {
             Test-Condition (!$system.IsChecked) 'Manual mode marked System'
             Send-Key $system End
             Test-Condition ($library.Selected.Name -eq 'Vanilla') 'End'
-            Send-Key $cards[13].FindName('Option') Home
+            Send-Key $cards[$cards.Count - 1].FindName('Option') Home
             Test-Condition ($system.IsChecked -and !$library.Selected) 'Home'
             Send-Key $system Down
             Test-Condition ($library.Selected.Name -eq 'Apple') 'Down'
@@ -188,9 +210,8 @@ function Inspect-Settings {
             Invoke-Dialog $picker $picker.FindName('Manage') {
                 param($manager)
                 $rows = $manager.FindName('Rows')
-                Test-Condition ($rows.Children.Count -eq 26) 'Manager variants'
-                Save-Capture $manager 'manager'
-                $row = $rows.Children[3]
+                Test-Condition ($rows.Children.Count -eq $variantCount) 'Manager variants'
+                $row = $rows.Children[[Array]::IndexOf($library.Themes, $library.Selected)]
                 Invoke-Click $row.FindName('Export')
                 foreach ($name in 'Single','Together','Split') {
                     Test-Condition $manager.FindName($name).IsVisible "Missing $name export"
@@ -199,10 +220,10 @@ function Inspect-Settings {
                 Invoke-Click $row.FindName('Request')
                 Test-Condition (!$rows.IsEnabled -and $manager.FindName('Prompt').Text.Contains('System Default')) 'Removal confirmation'
                 Send-Key $manager Escape
-                Test-Condition ($rows.IsEnabled -and $library.Themes.Length -eq 26) 'Cancel removal'
+                Test-Condition ($rows.IsEnabled -and $library.Themes.Length -eq $variantCount) 'Cancel removal'
                 Invoke-Click $row.FindName('Request')
                 Invoke-Click $manager.FindName('Remove')
-                Test-Condition (!$library.Selected -and $rows.Children.Count -eq 25) 'Remove active'
+                Test-Condition (!$library.Selected -and $rows.Children.Count -eq ($variantCount - 1)) 'Remove active'
                 Invoke-Click $manager.FindName('Dismiss')
             }
             Wait-Layout $picker
@@ -220,6 +241,13 @@ function Inspect-Settings {
 
 try {
     $env:LOCALAPPDATA = $fixture
+    if (!$Capture) {
+        . (Join-Path $PSScriptRoot 'theme_fixture.ps1')
+        $distribution = Join-Path $fixture 'portable'
+        $appFolder = New-TestApp $appFolder $distribution
+    }
+    $sourceCatalog = [IO.File]::ReadAllText((Join-Path $appFolder 'assets\JAM Themes.json')) | ConvertFrom-Json
+    $variantCount = $sourceCatalog.themes.Count
     $env:PIA_QB_SELF = Join-Path $distribution 'PIA to qB Port.bat'
     $platformSource = [IO.File]::ReadAllText((Join-Path $appFolder 'windows.ps1'))
     $core = [IO.File]::ReadAllText((Join-Path $appFolder 'monitor.ps1'))
@@ -227,7 +255,16 @@ try {
     Test-Condition ($marker -gt 0 -and $platformSource.Contains('[void]$window.ShowDialog()')) 'Missing fixture entry point'
     . ([scriptblock]::Create($platformSource.Replace('[void]$window.ShowDialog()', 'Inspect-Settings')))
     . ([scriptblock]::Create($core.Substring(0, $marker)))
-    foreach ($reopen in $false,$true) { [void](Show-WebUISettings) }
+    $reopen = $false
+    [void](Show-WebUISettings)
+    if (!$Capture) {
+        # Change just the external JSON between openings in the same PowerShell process.
+        $sourceCatalog.themes += @(New-TestPair 'Willow')
+        $variantCount = $sourceCatalog.themes.Count
+        [IO.File]::WriteAllText((Join-Path $appFolder 'assets\JAM Themes.json'), (ConvertTo-Json $sourceCatalog -Depth 10))
+        $reopen = $true
+        [void](Show-WebUISettings)
+    }
     Write-Output 'Offline WPF settings, picker and manager checks passed.'
 } finally {
     $env:LOCALAPPDATA = $originalLocal

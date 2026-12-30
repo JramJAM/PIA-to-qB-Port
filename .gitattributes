@@ -5,6 +5,7 @@
 *.cs text eol=lf
 *.xaml text eol=lf
 "src/app/assets/JAM Themes.json" -text
+src/app/legacy-theme-ids.sha256 text eol=lf
 *.sh text eol=lf
 "src/PIA to qB Port" text eol=lf
 src/app/Settings text eol=lf
