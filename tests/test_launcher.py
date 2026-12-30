@@ -902,8 +902,10 @@ def worker_groups(suite):
             ["web_wrong_readback", "monitor_recovery"],
         ],
         "desktop": [
-            ["distribution", "settings_window", "settings_reflow", "settings_shortcut"],
-            ["settings_pointer", "license_window", "check_report", "report_appearance"],
+            # Let the runner finish cold PowerShell and WPF startup before the
+            # separately timed launch of the untouched package.
+            ["settings_window", "settings_reflow", "settings_shortcut", "distribution"],
+            ["check_report", "license_window", "settings_pointer", "report_appearance"],
             ["invalid_options", "settings_defaults_and_validation"],
         ],
     }
