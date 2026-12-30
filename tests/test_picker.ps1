@@ -120,6 +120,8 @@ function Inspect-Settings {
                 param($picker)
                 Test-Condition ($library.Selected.Id -eq $name -and $library.Selected.Name -eq 'New name') 'Selected name stale'
                 if (![Windows.SystemParameters]::HighContrast) {
+                    # Reopening applies the new colors with a 200 ms transition.
+                    Wait-Layout $picker
                     Test-Condition ($window.Background.ToString() -eq '#FF13579B') 'Selected color stale'
                 }
                 Invoke-Click $picker.FindName('Choices').Children[0].FindName('Option')
