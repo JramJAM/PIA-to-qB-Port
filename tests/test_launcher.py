@@ -804,13 +804,23 @@ assert json.loads(input())['Saved']
             with self.subTest(port=port):
                 self.launch([(200, json.dumps({"listen_port": port}))], str(port), success=True)
 
-    def test_no_request_on_invalid_input(self):
-        for value in ["", "\r\n", "Inactive", "0", "65536", "99999999999999", "-1", "1.0",
-                      " 12", "12 13", "12\n13\n", "12\r\n\r\n", "12 & echo bad>unexpected.txt",
-                      "1; Set-Content unexpected.txt bad", "1$(exit 0)", "%PORT%", "123|more"]:
+    def reject_ports(self, values):
+        for value in values:
             with self.subTest(value=value):
                 self.assertIn("PIA", self.launch(output=value))
                 self.assertFalse(self.server.calls)
+
+    def test_no_request_on_invalid_input(self):
+        self.reject_ports(["", "\r\n", "Inactive", "0", "65536", "99999999999999", "-1"])
+
+    def test_no_request_on_ambiguous_input(self):
+        self.reject_ports(["1.0", " 12", "12 13", "12\n13\n", "12\r\n\r\n"])
+
+    def test_no_request_on_shell_input(self):
+        self.reject_ports(["12 & echo bad>unexpected.txt", "1; Set-Content unexpected.txt bad",
+                           "1$(exit 0)", "%PORT%", "123|more"])
+
+    def test_invalid_options(self):
         for options, msg in [({"STATUS": "3"}, "could not return"),
                              ({"ProgramFiles": str(self.root / "absent")}, "not found"),
                              ({"PIA_QB_WEB_PORT": "8080/other"}, "PIA_QB_WEB_PORT"),
@@ -829,6 +839,8 @@ assert json.loads(input())['Saved']
             with self.subTest(status=status):
                 self.assertIn(str(status), self.launch([(status, "")]))
                 self.assertEqual(len(self.server.calls), 1)
+
+    def test_web_update_failures(self):
         for response in [(403, ""), (500, ""), (200, "Fails.")]:
             with self.subTest(update=response):
                 self.launch([(200, OLD), response])
@@ -838,9 +850,16 @@ assert json.loads(input())['Saved']
                 result = self.launch([(200, OLD), (200, ""), (status, "")])
                 self.assertIn(str(status), result)
                 self.assertEqual(len(self.server.calls), 3)
-        for body in ["", "{}", "<html>", "{bad", "null", "[" + GOOD + "]",
-                     '{"listen_port":null}', '{"listen_port":"48123"}',
-                     '{"listen_port":true}', '{"listen_port":65536}', OLD]:
+
+    def test_web_malformed_readback(self):
+        self.reject_readbacks(["", "{}", "<html>", "{bad", "null", "[" + GOOD + "]"])
+
+    def test_web_wrong_readback(self):
+        self.reject_readbacks(['{"listen_port":null}', '{"listen_port":"48123"}',
+                               '{"listen_port":true}', '{"listen_port":65536}', OLD])
+
+    def reject_readbacks(self, bodies):
+        for body in bodies:
             with self.subTest(readback=body):
                 result = self.launch([(200, OLD), (200, ""), (200, body)])
                 self.assertIn("instead of" if body == OLD else "Cannot verify", result)
@@ -863,27 +882,70 @@ assert json.loads(input())['Saved']
         self.assertIn("timed out", self.launch([(200, "stall")]))
 
 
-def run_parallel():
-    # On Windows two tests launch dozens of cold PowerShell processes. Run each
-    # alongside the rest on one runner, with separate profiles, stubs and ports.
-    from concurrent.futures import ThreadPoolExecutor
+def worker_groups(suite):
+    # Balance by cold process launches, not method count. Each group runs in a
+    # different Python process with its own temp folder, fake PIA and Web UI.
+    plans = {
+        "input": [
+            ["no_request_on_invalid_input"],
+            ["no_request_on_ambiguous_input", "boundaries"],
+            ["no_request_on_shell_input", "update_and_repeat"],
+        ],
+        "web": [
+            ["web_failures", "timeouts"],
+            ["web_update_failures", "monitor_login", "stop_during_http"],
+            ["web_malformed_readback", "stop_during_pia"],
+        ],
+        "connection": [
+            ["saved_login_and_clear", "monitor_settings_change"],
+            ["settings_overrides_and_corruption", "login"],
+            ["web_wrong_readback", "monitor_recovery"],
+        ],
+        "desktop": [
+            ["distribution", "settings_window", "settings_reflow", "settings_shortcut"],
+            ["settings_pointer", "license_window", "check_report", "report_appearance"],
+            ["invalid_options", "settings_defaults_and_validation"],
+        ],
+    }
+    discovered = unittest.defaultTestLoader.getTestCaseNames(Launcher)
+    assigned = ["test_" + name for groups in plans.values() for group in groups for name in group]
+    if len(set(assigned)) != len(assigned) or set(assigned) - set(discovered):
+        raise ValueError("Duplicate or unknown launcher test in worker plan")
+    # New tests (and platform-specific skips) always run in the package job.
+    plans["desktop"][-1].extend(name[5:] for name in discovered if name not in assigned)
+    if suite:
+        groups = plans[suite]
+    else:
+        groups = [[], [], []]
+        for plan in plans.values():
+            for i, group in enumerate(plan):
+                groups[i].extend(group)
+    return [["Launcher.test_" + name for name in group] for group in groups]
 
-    names = unittest.defaultTestLoader.getTestCaseNames(Launcher)
-    slow = ["test_no_request_on_invalid_input", "test_web_failures"]
-    groups = [[name] for name in slow] + [[name for name in names if name not in slow]]
+
+def run_parallel(suite):
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def run_group(group):
-        return subprocess.run([sys.executable, "-B", __file__, "-v", *("Launcher." + name for name in group)],
+        return subprocess.run([sys.executable, "-B", __file__, "-v", *group],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
+    groups = worker_groups(suite)
+    failed = False
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
-        results = list(pool.map(run_group, groups))
-    for result in results:
-        sys.stdout.buffer.write(result.stdout)
-    return int(any(result.returncode for result in results))
+        tasks = [pool.submit(run_group, group) for group in groups]
+        for task in as_completed(tasks):
+            result = task.result()
+            sys.stdout.buffer.write(result.stdout)
+            sys.stdout.buffer.flush()
+            failed |= result.returncode != 0
+    return int(failed)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--parallel"]:
-        sys.exit(run_parallel())
+    if sys.argv[1:2] == ["--parallel"]:
+        import argparse
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--parallel", nargs="?", choices=["desktop", "input", "web", "connection"])
+        sys.exit(run_parallel(parser.parse_args().parallel))
     unittest.main(verbosity=2)

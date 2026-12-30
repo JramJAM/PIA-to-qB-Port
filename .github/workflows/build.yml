@@ -67,7 +67,7 @@ jobs:
         run: |
           $env:PIA_QB_TEST_DIST = Join-Path $env:RUNNER_TEMP 'extracted/PIA to qB Port'
           if ($IsWindows) {
-            python -B tests/test_launcher.py --parallel
+            python -B tests/test_launcher.py --parallel desktop
           } else {
             python -B tests/test_launcher.py -v
           }
@@ -99,8 +99,29 @@ jobs:
           grep -F "/download/$lint/" scripts/check.sh || status=1
           exit "$status"
 
+  windows-tests:
+    if: >-
+      github.repository_id == '1507578875' &&
+      github.event.repository.visibility == 'public' &&
+      toJSON(github.event.repository.private) == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [input, web, connection]
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test isolated Windows launcher scenarios
+        shell: pwsh
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: python -B tests/test_launcher.py --parallel "$env:SUITE"
+
   publish:
-    needs: verify
+    needs: [verify, windows-tests]
     if: >-
       github.repository_id == '1507578875' &&
       github.event.repository.visibility == 'public' &&
